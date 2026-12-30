@@ -1,0 +1,6 @@
+# aspect:test_glob_srcs glob *.md
+
+glob_lib(
+    name = "lib",
+    srcs = glob(["*.md"]),
+)

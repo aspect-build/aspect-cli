@@ -1,0 +1,3 @@
+module(name = "project")
+
+bazel_dep(name = "fmt", version = "11.0.0")

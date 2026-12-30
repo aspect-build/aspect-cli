@@ -1,0 +1,1 @@
+# gazelle:map_kind lint_test filegroup //tools:lint.bzl

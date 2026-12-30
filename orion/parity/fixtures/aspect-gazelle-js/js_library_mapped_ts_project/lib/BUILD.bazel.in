@@ -1,0 +1,10 @@
+# index.ts was removed, so this mapped ts_project becomes a js_library, and
+# the assets gazelle generated for it are removed.
+
+load("//:my.bzl", "my_ts_project")
+
+my_ts_project(
+    name = "lib",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],
+)

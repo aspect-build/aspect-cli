@@ -1,0 +1,9 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+# gazelle:build_file_name BUILD.custom
+# gazelle:js disabled
+
+js_library(
+    name = "pj",
+    srcs = ["package.json"],
+    visibility = ["//visibility:public"],
+)

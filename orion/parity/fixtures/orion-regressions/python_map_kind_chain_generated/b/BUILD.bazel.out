@@ -1,0 +1,11 @@
+load("//:my2.bzl", "my_py2")
+
+my_py2(
+    name = "b",
+    srcs = [
+        "__init__.py",
+        "m.py",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["//a"],
+)

@@ -1,0 +1,10 @@
+--- a/examples/cpp/BUILD.bazel
++++ b/examples/cpp/BUILD.bazel
+@@ -23,6 +23,7 @@
+     srcs = ["tests/math_utils_test.cpp"],
+     deps = [
+         ":math_utils",
++        "@googletest//:gtest_main",  # keep
+         "@googletest//:gtest_main",
+     ],
+ )

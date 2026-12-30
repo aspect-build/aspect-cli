@@ -1,0 +1,26 @@
+# A `config` rule per directory with a `settings.yaml`, each of its top-level
+# keys an attribute with the value yq gives it.
+
+KEYS = ["title", "port", "ratio", "big", "small", "whole", "enabled", "upper", "flag", "nothing", "quoted", "hex", "octal", "leading_zero", "binary", "under", "neg", "plus", "version", "date", "inf", "tagged", "tagged_int", "tagged_bool", "eight", "huge", "dot", "exp"]
+
+aspect.gazelle_rule_kind("config", {
+    "From": "@acme//rules:config.bzl",
+    "MergeableAttrs": KEYS,
+})
+
+def prepare(ctx):
+    return aspect.PrepareResult(
+        sources = [aspect.SourceFiles("settings.yaml")],
+        queries = {"doc": aspect.YamlQuery(query = ".", filter = "settings.yaml")},
+    )
+
+def declare(ctx):
+    for src in ctx.sources:
+        doc = src.query_results["doc"][0]
+        ctx.targets.add(name = "settings", kind = "config", attrs = {k: doc[k] for k in KEYS})
+
+aspect.orion_extension(
+    id = "typed_settings",
+    prepare = prepare,
+    declare = declare,
+)

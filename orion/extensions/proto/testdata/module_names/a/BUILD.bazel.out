@@ -1,0 +1,8 @@
+load("@pb//bazel:proto_library.bzl", "proto_library")
+
+proto_library(
+    name = "a_proto",
+    srcs = ["a.proto"],
+    visibility = ["//visibility:public"],
+    deps = ["@pb//:timestamp_proto"],
+)

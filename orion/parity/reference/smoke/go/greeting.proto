@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package smoke.greet;
+
+option go_package = "example.com/smoke/go/greetpb";
+
+message Greeting {
+  string text = 1;
+}

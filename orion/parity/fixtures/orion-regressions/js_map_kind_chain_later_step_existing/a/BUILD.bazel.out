@@ -1,0 +1,11 @@
+load("//:my2.bzl", "my_ts2")
+load("//:my3.bzl", "my_ts3")
+
+# gazelle:map_kind ts_project my_ts //:my.bzl
+# gazelle:map_kind my_ts my_ts2 //:my2.bzl
+# gazelle:map_kind my_ts2 my_ts3 //:my3.bzl
+
+my_ts3(
+    name = "a",
+    srcs = ["lib.ts"],
+)

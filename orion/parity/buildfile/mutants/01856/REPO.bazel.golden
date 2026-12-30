@@ -1,0 +1,20 @@
+def g():
+    x = 1
+
+    # comment at end of block
+
+# comment after block
+C = "a" if True else "b"
+
+ts_project(
+    name = "syntaxes",
+    # note
+    srcs = ["index.ts"],  #
+    deps = [
+        r"//exts",
+        "//side-effects",  #
+        "//subproject",
+        "//subproject-backref",
+        "//subproject-index",
+    ],
+)

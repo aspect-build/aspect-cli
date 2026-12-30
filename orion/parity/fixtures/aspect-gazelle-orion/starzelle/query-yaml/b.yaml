@@ -1,0 +1,4 @@
+lib_name: &lib_name lib/l
+imports:
+  - *lib_name
+testonly: false

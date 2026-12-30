@@ -1,0 +1,34 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+# Generates the patched TypeScript and TSX parsers from the vendored
+# grammar.json files and compiles them; see src/lib.rs.
+cargo_build_script(
+    name = "build_rs",
+    srcs = ["build.rs"],
+    data = glob([
+        "upstream/**",
+        "patches/*-grammar.json.diff",
+    ]),
+    deps = [
+        "@crates//cc",
+        "@crates//tree-sitter-generate",
+    ],
+)
+
+rust_library(
+    name = "tree-sitter-typescript-orion",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//crates/orion-extract:__pkg__"],
+    deps = [
+        ":build_rs",
+        "@crates//tree-sitter-language",
+    ],
+)
+
+rust_test(
+    name = "tree-sitter-typescript-orion_test",
+    size = "small",
+    crate = ":tree-sitter-typescript-orion",
+    deps = ["@crates//tree-sitter"],
+)

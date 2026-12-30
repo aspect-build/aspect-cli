@@ -1,0 +1,10 @@
+# aspect:test_glob_srcs glob a.txt,b.txt
+
+glob_lib(
+    name = "lib",
+    # Hand-ordered.
+    srcs = glob([
+        "b.txt",
+        "a.txt",
+    ]),
+)

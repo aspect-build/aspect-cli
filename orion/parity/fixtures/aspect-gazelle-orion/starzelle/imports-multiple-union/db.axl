@@ -1,0 +1,28 @@
+"""At the root, two `lib`s providing `shared`, one through its rule and one indexed by name, and a `consumer` of every provider of `shared`."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+_PROVIDER = "demo"
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.add("lib", "idx", attrs = {}, provides = [generate.Symbol(_PROVIDER, "shared")])
+    ctx.targets.add("lib", "dbonly", attrs = {})
+    ctx.targets.provide("dbonly", [generate.Symbol(_PROVIDER, "shared")])
+    ctx.targets.add("consumer", "consumer", attrs = {"srcs": [generate.Import(_PROVIDER, "shared", multiple = True)]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_union = generate.language(
+    name = "multiple_union",
+    api = 0,
+    kinds = [
+        generate.kind(name = "lib", loaded_from = "@multiple-union-test//:rules.bzl"),
+        generate.kind(name = "consumer", loaded_from = "@multiple-union-test//:rules.bzl", resolve = ["srcs"]),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

@@ -1,0 +1,56 @@
+--- a/webpack/private/BUILD.bazel
++++ b/webpack/private/BUILD.bazel
+@@ -14,6 +14,11 @@
+     visibility = ["//visibility:public"],
+ )
+ 
++exports_files([
++    "webpack.config.js.tmpl",
++    "webpack_worker.js",
++])
++
+ bzl_library(
+     name = "webpack_binary",
+     srcs = ["webpack_binary.bzl"],
+@@ -31,15 +36,24 @@
+     deps = [
+         ":webpack_binary",
+         ":webpack_create_configs",
++        "@aspect_rules_js//js:defs",
+         "@aspect_rules_js//js:libs",
+         "@aspect_rules_js//js:providers",
+         "@bazel_lib//lib:copy_file",
+         "@bazel_lib//lib:copy_to_bin",
+         "@bazel_lib//lib:expand_make_vars",
++        "@bazel_skylib//lib:paths",
+     ],
+ )
+ 
+ bzl_library(
++    name = "webpack_create_configs",
++    srcs = ["webpack_create_configs.bzl"],
++    visibility = ["//webpack:__subpackages__"],
++    deps = ["@bazel_skylib//lib:paths"],
++)
++
++bzl_library(
+     name = "webpack_devserver",
+     srcs = ["webpack_devserver.bzl"],
+     visibility = ["//webpack:__subpackages__"],
+@@ -48,16 +62,4 @@
+         ":webpack_create_configs",
+         "@aspect_rules_js//js:defs",
+     ],
+-)
+-
+-exports_files([
+-    "webpack.config.js.tmpl",
+-    "webpack_worker.js",
+-])
+-
+-bzl_library(
+-    name = "webpack_create_configs",
+-    srcs = ["webpack_create_configs.bzl"],
+-    visibility = ["//webpack:__subpackages__"],
+-    deps = ["@bazel_skylib//lib:paths"],
+ )

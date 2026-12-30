@@ -1,0 +1,15 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+ts_project(
+    name = "now_empty",
+    srcs = ["index.ts"],
+)
+
+# The tests are gone: the jest_test and its load go.
+jest_test(
+    name = "now_empty_tests",
+    testonly = True,
+    srcs = ["gone.spec.ts"],
+    deps = [":now_empty"],
+)

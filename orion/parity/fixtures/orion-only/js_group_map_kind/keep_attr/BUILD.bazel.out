@@ -1,0 +1,16 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+# Kept srcs of the group's rule are read as the group's sources and resolved.
+
+ts_project(
+    name = "keep_attr",
+    srcs = ["lib.ts"],
+)
+
+jest_test(
+    name = "keep_attr_tests",
+    testonly = True,
+    srcs = glob(["*.spec.ts"]),  # keep
+    deps = [":keep_attr"],
+)

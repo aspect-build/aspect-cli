@@ -1,0 +1,17 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "scalar_over_glob",
+    srcs = [
+        "a.go",
+        "b.go",
+    ],
+    importpath = "example.com/m/scalar_over_glob",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "scalar_over_glob_test",
+    srcs = ["a_test.go"],
+    embed = [":scalar_over_glob"],
+)

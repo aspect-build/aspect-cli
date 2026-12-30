@@ -1,0 +1,38 @@
+--- a/internal/db/BUILD.bazel
++++ b/internal/db/BUILD.bazel
+@@ -1,5 +1,11 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++filegroup(
++    name = "migrations",
++    srcs = glob(["migrations/*.sql"]),
++    visibility = ["//:__subpackages__"],
++)
++
+ go_library(
+     name = "db",
+     srcs = [
+@@ -18,23 +24,13 @@
+     ],
+ )
+ 
+-filegroup(
+-    name = "migrations",
+-    srcs = glob(["migrations/*.sql"]),
+-    visibility = ["//:__subpackages__"],
+-)
+-
+ go_test(
+     name = "db_test",
+-    size = "medium",
+     srcs = [
+         "listener_test.go",
+         "store_test.go",
+     ],
+-    # Applied via testcontainers' init scripts; needs a running Docker daemon.
+-    data = [":migrations"],
+     embed = [":db"],
+-    tags = ["requires-docker"],
+     deps = [
+         "//internal/db/gen",
+         "@com_github_jackc_pgx_v5//pgtype",

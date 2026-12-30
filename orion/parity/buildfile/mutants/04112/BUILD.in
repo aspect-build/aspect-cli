@@ -1,0 +1,21 @@
+C = "a" if True else "b\\"
+
+def h(
+    a: list[int],  # a
+    b: tuple[int, ...]
+    # before the paren
+) -> dict[str, int]:  # after the colon
+    pass
+
+rust_binary(
+    name = "basil",
+
+    srcs =  # keep
+ glob(# TODO: x
+        [r"src/**/*.rs"]),
+    version_key = None,
+    visibility = ["//crates/aspect-cli:__pkg__"] +  # note
+ ["//crates/axl-runtime:__pkg__"],
+    deps = ["/\x2fcrates/axl-proto", "//crates/bazel"] + ["@crates//:prost", "@crates//:zstd"],
+)
+load("//bazel/rust:defs.bzl", """rust_binary""")

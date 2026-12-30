@@ -1,0 +1,10 @@
+--- a/internal/server/BUILD.bazel
++++ b/internal/server/BUILD.bazel
+@@ -35,7 +35,6 @@
+ 
+ go_test(
+     name = "server_test",
+-    size = "enormous",  # keep: real Groth16 proving under the purego tag is slow (>5m default)
+     srcs = [
+         "devsign_test.go",
+         "jsparity_test.go",

@@ -1,0 +1,39 @@
+--- a/providers/s3/BUILD.bazel
++++ b/providers/s3/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":s3",
++    load_tag = "localhost/stevedore-provider-s3:e2e",
++    path = "/stevedore-provider-s3",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("provider-s3"),
++)
++
+ go_library(
+     name = "s3_lib",
+     srcs = ["main.go"],
+@@ -23,19 +33,6 @@
+ 
+ go_binary(
+     name = "s3",
+-    basename = "stevedore-provider-s3",
+     embed = [":s3_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":s3",
+-    load_tag = "localhost/stevedore-provider-s3:e2e",
+-    path = "/stevedore-provider-s3",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("provider-s3"),
+ )

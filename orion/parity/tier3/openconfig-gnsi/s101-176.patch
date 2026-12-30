@@ -1,0 +1,7 @@
+--- /dev/null
++++ b/credentialz/api0.proto
+@@ -0,0 +1,4 @@
++option go_package = "github.com/openconfig/gnsi/pathz/credentialz";
++
++import "credentialz/credentialz.proto";
++import "google/api/annotations.proto";

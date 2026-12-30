@@ -1,0 +1,12 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:generation_mode update_only
+
+ts_project(
+    name = "root",
+    srcs = [
+        "img/data.json",
+        "main.ts",
+    ],
+    assets = ["img/logo.svg"],
+)

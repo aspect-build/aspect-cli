@@ -1,0 +1,5 @@
+aspect-gazelle: Error running gazelle: Source rule generation error: failed to generate target "//lib" of kind "ts_project": a target of kind "my_wrap" with the same name already exists. Use the '# aspect:js_project_naming_convention' directive to change the naming convention.
+
+For example:
+	# aspect:js_project_naming_convention {dirname}_js
+	# aspect:js_tests_naming_convention {dirname}_js_tests

@@ -1,0 +1,14 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# keep
+ts_project(
+    name = "root",
+    srcs = ["main.ts"],
+)
+
+ts_project(
+    name = "root_tests",
+    testonly = True,
+    srcs = ["main.spec.ts"],
+    assets = ["img/logo.svg"],
+)

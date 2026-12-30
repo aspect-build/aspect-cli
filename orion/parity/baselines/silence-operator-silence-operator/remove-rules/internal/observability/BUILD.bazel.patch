@@ -1,0 +1,20 @@
+--- a/internal/observability/BUILD.bazel
++++ b/internal/observability/BUILD.bazel
+@@ -17,6 +17,8 @@
+ 
+ package(default_package_metadata = ["//:package_metadata"])
+ 
++license_check()
++
+ go_library(
+     name = "observability",
+     srcs = ["observability.go"],
+@@ -29,8 +31,6 @@
+         "@io_k8s_sigs_controller_runtime//pkg/metrics/server",
+     ],
+ )
+-
+-license_check()
+ 
+ go_test(
+     name = "observability_test",

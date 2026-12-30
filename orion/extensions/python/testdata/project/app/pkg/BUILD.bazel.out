@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+
+py_binary(
+    name = "main",
+    srcs = ["main.py"],
+    visibility = ["//:__subpackages__"],
+)
+
+py_library(
+    name = "pkg",
+    srcs = [
+        "main.py",
+        "tool.py",
+    ],
+    visibility = ["//:__subpackages__"],
+    deps = ["//app"],
+)

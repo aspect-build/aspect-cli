@@ -1,0 +1,3 @@
+Warning: Failed to validate dependencies for target "//:root":
+
+Import "./other.gen" from "main.ts" is an unknown js dependency

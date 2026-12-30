@@ -1,0 +1,7 @@
+load("@acme_lint//:defs.bzl", "bare_test")
+
+bare_test(
+    name = "stale",
+    srcs = ["a.txt"],
+    tags = ["x"],
+)

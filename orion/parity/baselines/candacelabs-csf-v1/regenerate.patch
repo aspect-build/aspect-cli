@@ -1,0 +1,524 @@
+--- a/app/csf/cmd/BUILD.bazel
++++ b/app/csf/cmd/BUILD.bazel
+@@ -14,9 +14,6 @@
+         "workbench_mcp.go",
+         "workbench_tasks.go",
+     ],
+-    # The scoreboard command embeds the two scratchpad demos' recorded output and
+-    # the consistency measurement so a rerun reproduces the same values with no
+-    # model and no network.
+     embedsrcs = [
+         "testdata/scoreboard/consistency.json",
+         "testdata/scoreboard/place_files.json",
+@@ -89,14 +86,7 @@
+         "scoreboard_test.go",
+         "workbench_mcp_test.go",
+     ],
+-    # The scoreboard test reads the committed artifact declaration through
+-    # os.ReadFile; the MCP configuration test reads the owned trace defaults the
+-    # same way.
+-    data = [
+-        "//csf/bootstrap:bootstrap.csf",  # keep
+-        "//csf/observability:scoreboard.csf",  # keep
+-        "//services/copilot-adapter/config:traces.defaults.json",  # keep
+-    ],
++    data = glob(["testdata/**"]),
+     embed = [":cmd_lib"],
+     deps = [
+         "//csf",
+--- a/app/warden/e2e/BUILD.bazel
++++ b/app/warden/e2e/BUILD.bazel
+@@ -7,10 +7,6 @@
+         "e2e_test.go",
+         "watch_e2e_test.go",
+     ],
+-    # manual: the suite shells out to `go build` to produce the warden binary
+-    # it then runs, so it needs a Go toolchain on PATH. `go test ./app/warden/e2e`
+-    # in the golang container is its authority.
+-    tags = ["manual"],  # keep
+     deps = [
+         "//pkg/atomicfile",
+         "//pkg/eventually",
+--- a/bazel/BUILD.bazel
++++ b/bazel/BUILD.bazel
+@@ -16,14 +16,8 @@
+ # `data` is hand-written and Gazelle leaves it alone: the test reads the two
+ # files that own the pins versions.bzl copies, so they are inputs even though no
+ # Go source names them.
++
+ go_test(
+     name = "bazel_test",
+-    size = "small",
+     srcs = ["pins_test.go"],
+-    data = [
+-        "versions.bzl",
+-        "//:.bazelversion",
+-        "//:MODULE.bazel",
+-        "//:go.mod",
+-    ],
+ )
+--- a/csf/BUILD.bazel
++++ b/csf/BUILD.bazel
+@@ -1,5 +1,14 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Reviewed documentation inputs, consumed through Bazel dependency edges.
++filegroup(
++    name = "docsite_sources",
++    srcs = [
++        "//csf/editor:docsite_sources",
++    ],
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "csf",
+     srcs = [
+@@ -43,13 +52,13 @@
+         "watch_checks.go",
+     ],
+     embedsrcs = [
+-        "dashboard.html",
+-        "farm.css",
+-        "farm.html",
+         "EXTENDING.md",
+         "README.md",
++        "dashboard.html",
+         "docs/generated/ontology_cgen.md",
+         "docs/standalone_onboarding.md",
++        "farm.css",
++        "farm.html",
+     ],
+     importpath = "github.com/candacelabs/csf/csf",
+     visibility = ["//visibility:public"],
+@@ -132,16 +141,6 @@
+         "workbench_theme_integration_test.go",
+         "workbench_theme_test.go",
+     ],
+-    # The source observer reads its real allowlist; assignment tests read the
+-    # shipped agent recipe. Gazelle preserves these source-owned runfile inputs.
+-    data = [
+-        "service.go",  # keep
+-        "tools/codegen/generated/brainspine.openapi.yaml",  # keep
+-        "//examples/csf-agent:agent.json",  # keep
+-        "//io/net/ros:spine.go",  # keep
+-        "//pkg/liquidproto/cmd/protoc-gen-liquidproto/internal/gen:gen.go",  # keep
+-        "//proto/candace/brainspine/v1:brainspine.proto",  # keep
+-    ],
+     embed = [":csf"],
+     deps = [
+         "//csf/internal/mocks",
+@@ -189,13 +188,4 @@
+         "@org_uber_go_goleak//:goleak",
+         "@org_uber_go_mock//gomock",
+     ],
+-)
+-
+-# Reviewed documentation inputs, consumed through Bazel dependency edges.
+-filegroup(
+-    name = "docsite_sources",
+-    srcs = [
+-        "//csf/editor:docsite_sources",
+-    ],
+-    visibility = ["//visibility:public"],
+ )
+--- a/examples/gotth/chat/BUILD.bazel
++++ b/examples/gotth/chat/BUILD.bazel
+@@ -31,9 +31,6 @@
+         "chat_test.go",
+         "wire_test.go",
+     ],
+-    # The suite's ReportAfterSuite reads the README to check the spec count it
+-    # publishes, so the README is an input to the test, not just documentation.
+-    data = ["README.md"],  # keep
+     embed = [":chat_lib"],
+     deps = [
+         "//pkg/gotth/live",
+--- a/examples/gotth/counter/BUILD.bazel
++++ b/examples/gotth/counter/BUILD.bazel
+@@ -30,9 +30,6 @@
+         "counter_suite_test.go",
+         "counter_test.go",
+     ],
+-    # The suite's ReportAfterSuite reads the README to check the spec count it
+-    # publishes, so the README is an input to the test, not just documentation.
+-    data = ["README.md"],  # keep
+     embed = [":counter_lib"],
+     deps = [
+         "//pkg/gotth/live",
+--- a/examples/gotth/dashboard/BUILD.bazel
++++ b/examples/gotth/dashboard/BUILD.bazel
+@@ -40,13 +40,6 @@
+         "dashboard_test.go",
+         "wire_test.go",
+     ],
+-    # README.md: the suite's ReportAfterSuite reads it to check the spec count
+-    # it publishes. The HTMX bundle: the example serves the exact artifact the
+-    # conformance suite recorded, and asserts it byte for byte.
+-    data = [
+-        "README.md",  # keep
+-        "//pkg/gotth/test/internal/conformance:testdata/htmx-2.0.10.min.js",  # keep
+-    ],
+     embed = [":dashboard_lib"],
+     deps = [
+         "//pkg/eventually",
+--- a/pkg/cron/BUILD.bazel
++++ b/pkg/cron/BUILD.bazel
+@@ -19,12 +19,6 @@
+         "schedule_test.go",
+         "trigger_test.go",
+     ],
+-    # manual: one spec asserts that time.Local is refused as a schedule
+-    # location, which only holds where /etc/localtime exists — Go names the
+-    # local zone "UTC" rather than "Local" when it cannot read that file, and
+-    # the pinned Bazel container image has neither it nor /usr/share/zoneinfo.
+-    # `go test ./pkg/cron` in the golang container is this suite's authority.
+-    tags = ["manual"],  # keep
+     deps = [
+         ":cron",
+         "@com_github_onsi_ginkgo_v2//:ginkgo",
+--- a/pkg/gotth/bench/apps/chat/gotth/BUILD.bazel
++++ b/pkg/gotth/bench/apps/chat/gotth/BUILD.bazel
+@@ -37,13 +37,6 @@
+         "chat_test.go",
+         "env_test.go",
+     ],
+-    # The benchmark asserts that the Go and Next.js apps serve byte-identical
+-    # shared assets, so the Next app's stylesheet and the harness shim it
+-    # resolves from its own directory are inputs to this test.
+-    data = [
+-        "//pkg/gotth/bench:apps/chat/next/src/app/chat.css",  # keep
+-        "//pkg/gotth/bench:harness/shim.js",  # keep
+-    ],
+     embed = [":gotth_lib"],
+     deps = [
+         "//pkg/gotth/live",
+--- a/pkg/gotth/bench/apps/counter/gotth/BUILD.bazel
++++ b/pkg/gotth/bench/apps/counter/gotth/BUILD.bazel
+@@ -36,13 +36,6 @@
+         "counter_test.go",
+         "env_test.go",
+     ],
+-    # The benchmark asserts that the Go and Next.js apps serve byte-identical
+-    # shared assets, so the Next app's stylesheet and the harness shim it
+-    # resolves from its own directory are inputs to this test.
+-    data = [
+-        "//pkg/gotth/bench:apps/counter/next/src/app/counter.css",  # keep
+-        "//pkg/gotth/bench:harness/shim.js",  # keep
+-    ],
+     embed = [":gotth_lib"],
+     deps = [
+         "//pkg/gotth/live",
+--- a/pkg/gotth/bench/apps/dashboard/gotth/BUILD.bazel
++++ b/pkg/gotth/bench/apps/dashboard/gotth/BUILD.bazel
+@@ -37,16 +37,6 @@
+         "dashboard_test.go",
+         "env_test.go",
+     ],
+-    # The benchmark asserts that the Go and Next.js apps serve byte-identical
+-    # shared assets, so the Next app's stylesheet and the harness shim it
+-    # resolves from its own directory are inputs to this test.
+-    data = [
+-        # A spec feeds the stylesheet to the HTMX loader to prove a bundle whose
+-        # digest is not the recorded one is refused rather than served.
+-        "dashboard.css",  # keep
+-        "//pkg/gotth/bench:apps/dashboard/next/src/app/dashboard.css",  # keep
+-        "//pkg/gotth/bench:harness/shim.js",  # keep
+-    ],
+     embed = [":gotth_lib"],
+     deps = [
+         "//pkg/gotth/live",
+--- a/pkg/gotth/internal/arch/BUILD.bazel
++++ b/pkg/gotth/internal/arch/BUILD.bazel
+@@ -14,10 +14,6 @@
+         "errors_test.go",
+         "imports_test.go",
+     ],
+-    # manual: the suite shells out to `go list` over the whole module to assert
+-    # the import graph, so it needs a Go toolchain on PATH and the module's
+-    # source tree. `go test ./pkg/gotth/internal/arch` is its authority.
+-    tags = ["manual"],  # keep
+     deps = [
+         "@com_github_onsi_ginkgo_v2//:ginkgo",
+         "@com_github_onsi_gomega//:gomega",
+--- a/pkg/gotth/internal/clientcodec/BUILD.bazel
++++ b/pkg/gotth/internal/clientcodec/BUILD.bazel
+@@ -27,9 +27,6 @@
+         "clientcodec_suite_test.go",
+         "generator_test.go",
+     ],
+-    # The golden frames the browser runtime's own test suite reads, so both
+-    # runtimes are held to one set of vectors.
+-    data = ["//pkg/gotth:client/test/golden.json"],  # keep
+     deps = [
+         ":clientcodec",
+         "//pkg/gotth/internal/protocol/gotthlivepb",
+--- a/pkg/gotth/test/internal/conformance/BUILD.bazel
++++ b/pkg/gotth/test/internal/conformance/BUILD.bazel
+@@ -1,5 +1,12 @@
+ load("@rules_go//go:def.bzl", "go_test")
+ 
++# The dashboard example serves this exact recorded artifact and asserts it byte
++# for byte, so it is an input to that example's test too.
++exports_files(
++    ["testdata/htmx-2.0.10.min.js"],
++    visibility = ["//examples/gotth:__subpackages__"],
++)
++
+ go_test(
+     name = "conformance_test",
+     srcs = [
+@@ -42,11 +49,4 @@
+         "@io_opentelemetry_go_otel_trace//:trace",
+         "@org_golang_google_protobuf//proto",
+     ],
+-)
+-
+-# The dashboard example serves this exact recorded artifact and asserts it byte
+-# for byte, so it is an input to that example's test too.
+-exports_files(
+-    ["testdata/htmx-2.0.10.min.js"],
+-    visibility = ["//examples/gotth:__subpackages__"],
+ )
+--- a/pkg/gotth/tools/apisurface/BUILD.bazel
++++ b/pkg/gotth/tools/apisurface/BUILD.bazel
+@@ -16,7 +16,5 @@
+ go_test(
+     name = "apisurface_test",
+     srcs = ["ledger_test.go"],
+-    # TestReadLedgerReadsTheCommittedLedger parses the ledger CI actually reads.
+-    data = ["//pkg/gotth:docs/api-surface.md"],  # keep
+     embed = [":apisurface_lib"],
+ )
+--- a/pkg/gotth/tools/doccheck/BUILD.bazel
++++ b/pkg/gotth/tools/doccheck/BUILD.bazel
+@@ -17,9 +17,4 @@
+     name = "doccheck_test",
+     srcs = ["doccheck_test.go"],
+     embed = [":doccheck_lib"],
+-    # manual: TestWalksTheCommittedTree and TestWalksTheExamplesToo walk
+-    # pkg/gotth/ and examples/gotth/ as directory trees, which Bazel's
+-    # per-package inputs cannot present. `go test ./pkg/gotth/tools/doccheck`
+-    # is its authority.
+-    tags = ["manual"],  # keep
+ )
+--- a/pkg/httpserver/BUILD.bazel
++++ b/pkg/httpserver/BUILD.bazel
+@@ -1,5 +1,14 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Reviewed documentation inputs, consumed through Bazel dependency edges.
++filegroup(
++    name = "docsite_sources",
++    srcs = [
++        "README.md",
++    ],
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "httpserver",
+     srcs = [
+@@ -41,13 +50,4 @@
+         "@com_github_onsi_ginkgo_v2//:ginkgo",
+         "@com_github_onsi_gomega//:gomega",
+     ],
+-)
+-
+-# Reviewed documentation inputs, consumed through Bazel dependency edges.
+-filegroup(
+-    name = "docsite_sources",
+-    srcs = [
+-        "README.md",
+-    ],
+-    visibility = ["//visibility:public"],
+ )
+--- a/pkg/widget/BUILD.bazel
++++ b/pkg/widget/BUILD.bazel
+@@ -27,8 +27,8 @@
+         "wire.go",
+     ],
+     embedsrcs = [
+-        "widget.css",
+         "interpreted.html",
++        "widget.css",
+     ],
+     importpath = "github.com/candacelabs/csf/pkg/widget",
+     visibility = ["//visibility:public"],
+@@ -56,12 +56,6 @@
+         "widget_suite_test.go",
+         "widget_test.go",
+         "wire_test.go",
+-    ],
+-    data = [
+-        "docs/examples/01-cluster-heartbeats.widget",  # keep
+-        "docs/examples/02-node-status.widget",  # keep
+-        "docs/examples/03-relay-pipeline.widget",  # keep
+-        "docs/examples/04-wrong-on-purpose.widget",  # keep
+     ],
+     deps = [
+         ":widget",
+--- a/pkg/widget/internal/cmd/widgetc/BUILD.bazel
++++ b/pkg/widget/internal/cmd/widgetc/BUILD.bazel
+@@ -23,11 +23,6 @@
+         "main_suite_test.go",
+         "main_test.go",
+     ],
+-    data = [
+-        "//pkg/widget:docs/examples/01-cluster-heartbeats.widget",  # keep
+-        "//pkg/widget:docs/examples/02-node-status.widget",  # keep
+-        "//pkg/widget:docs/examples/04-wrong-on-purpose.widget",  # keep
+-    ],
+     embed = [":widgetc_lib"],
+     deps = [
+         "@com_github_onsi_ginkgo_v2//:ginkgo",
+--- a/pkg/widget/internal/validate/BUILD.bazel
++++ b/pkg/widget/internal/validate/BUILD.bazel
+@@ -31,13 +31,6 @@
+         "validate_suite_test.go",
+         "validate_test.go",
+     ],
+-    # catalogue_test reads the three places the error catalogue is written down
+-    # and compares them, so all three have to be in the runfiles.
+-    data = [
+-        "validate_test.go",  # keep
+-        "//pkg/widget:docs/errors.md",  # keep
+-        "//pkg/widget/internal/diag:diag.go",  # keep
+-    ],
+     embed = [":validate"],
+     deps = [
+         "//pkg/widget/internal/diag",
+--- a/services/bootstrap/BUILD.bazel
++++ b/services/bootstrap/BUILD.bazel
+@@ -26,7 +26,6 @@
+         "foreign_test.go",
+         "loop_test.go",
+     ],
+-    data = ["//csf/bootstrap:foreign_go"],  # keep
+     deps = [
+         ":bootstrap",
+         "//csf/prod",
+--- a/services/copilot-adapter/BUILD.bazel
++++ b/services/copilot-adapter/BUILD.bazel
+@@ -1,5 +1,14 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Reviewed documentation inputs, consumed through Bazel dependency edges.
++filegroup(
++    name = "docsite_sources",
++    srcs = [
++        "README.md",
++    ],
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "copilot-adapter",
+     srcs = [
+@@ -86,8 +95,6 @@
+         "traces_test.go",
+         "views_test.go",
+     ],
+-    # Trace tests read this owned fixture rather than duplicating its values.
+-    data = ["//services/copilot-adapter/config:traces.defaults.json"],  # keep
+     embed = [":copilot-adapter"],
+     deps = [
+         "//pkg/cron",
+@@ -110,13 +117,4 @@
+         "@org_golang_google_protobuf//encoding/protojson",
+         "@org_uber_go_mock//gomock",
+     ],
+-)
+-
+-# Reviewed documentation inputs, consumed through Bazel dependency edges.
+-filegroup(
+-    name = "docsite_sources",
+-    srcs = [
+-        "README.md",
+-    ],
+-    visibility = ["//visibility:public"],
+ )
+--- a/services/copilot-adapter/integration/BUILD.bazel
++++ b/services/copilot-adapter/integration/BUILD.bazel
+@@ -17,8 +17,6 @@
+         "workspace_tasks_test.go",
+         "workspace_test.go",
+     ],
+-    # Agent-assignment tests read the shipped recipe through os.ReadFile.
+-    data = ["//examples/csf-agent:agent.json"],  # keep
+     deps = [
+         "//csf",
+         "//io",
+--- a/services/harness/longturns/BUILD.bazel
++++ b/services/harness/longturns/BUILD.bazel
+@@ -4,10 +4,7 @@
+     name = "longturns",
+     srcs = ["detector.go"],
+     importpath = "github.com/candacelabs/csf/services/harness/longturns",
+-    visibility = [
+-        "//app/harness:__subpackages__",
+-        "//services/harness:__subpackages__",
+-    ],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/services/harness/relayhook/BUILD.bazel
++++ b/services/harness/relayhook/BUILD.bazel
+@@ -8,7 +8,7 @@
+         "settings.go",
+     ],
+     importpath = "github.com/candacelabs/csf/services/harness/relayhook",
+-    visibility = ["//app/harness:__subpackages__"],
++    visibility = ["//visibility:public"],
+     deps = [
+         "//csf",
+         "//pkg/atomicfile",
+--- a/services/harness/verify/BUILD.bazel
++++ b/services/harness/verify/BUILD.bazel
+@@ -4,10 +4,7 @@
+     name = "verify",
+     srcs = ["verifier.go"],
+     importpath = "github.com/candacelabs/csf/services/harness/verify",
+-    visibility = [
+-        "//app/harness:__subpackages__",
+-        "//services/harness:__subpackages__",
+-    ],
++    visibility = ["//visibility:public"],
+     deps = [
+         "//io/ipc/proc",
+         "//proto/candace/harness/v1:harness",
+--- a/services/opsview/BUILD.bazel
++++ b/services/opsview/BUILD.bazel
+@@ -124,7 +124,6 @@
+         "workbench_browser_test.go",
+         "workbench_test.go",
+     ],
+-    data = ["//widgets:definitions"],
+     embed = [":opsview"],
+     deps = [
+         "//csf",
+--- a/tools/gates/BUILD.bazel
++++ b/tools/gates/BUILD.bazel
+@@ -8,11 +8,6 @@
+         "scripts_test.go",
+         "workflow_test.go",
+     ],
+-    # manual: the specs read the gate workflows under .github/ and check that
+-    # one representative file per score input exists across the tree, which
+-    # Bazel's per-package inputs cannot present. `go test ./tools/gates` in
+-    # the golang container is this suite's authority.
+-    tags = ["manual"],  # keep
+     deps = [
+         "//io/ipc/proc",
+         "@com_github_onsi_ginkgo_v2//:ginkgo",
+--- a/widgets/BUILD.bazel
++++ b/widgets/BUILD.bazel
+@@ -17,7 +17,6 @@
+         "widgets_suite_test.go",
+         "widgets_test.go",
+     ],
+-    data = [":definitions"],
+     deps = [
+         "//io/kernel/fs",
+         "//pkg/gotth/live",

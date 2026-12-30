@@ -1,0 +1,11 @@
+# js_library is mapped, if to itself, so a rule of the kind it maps to may
+# accept assets, and they stay.
+# gazelle:map_kind js_library js_library //:my.bzl
+
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "js",
+    srcs = ["index.d.ts"],
+    assets = ["a.svg"],
+)

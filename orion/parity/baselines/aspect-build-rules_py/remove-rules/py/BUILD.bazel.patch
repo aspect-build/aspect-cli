@@ -1,0 +1,31 @@
+--- a/py/BUILD.bazel
++++ b/py/BUILD.bazel
+@@ -93,15 +93,13 @@
+         "//py/private:py_pytest_test",
+         "//py/private:py_unittest_test",
+         "//py/private:py_unpacked_wheel",
+-        "//py/private:py_wheel",
+         "//py/private/interpreter:current_py_toolchain",
+         "//py/private/interpreter:runtime",
+         "//py/private/py_venv:defs",
+-        "@bazel_lib//lib:utils",
+-        "@rules_python//python:packaging_bzl",
+-        "@rules_python//python:pip_bzl",
+-        "@rules_python//python:py_runtime_bzl",
+-        "@rules_python//python:py_runtime_pair_bzl",
++        "@rules_python//python:packaging",
++        "@rules_python//python:pip",
++        "@rules_python//python:py_runtime",
++        "@rules_python//python:py_runtime_pair",
+     ],
+ )
+ 
+@@ -122,8 +120,6 @@
+     deps = [
+         "//py/private:scie",
+         "//py/private/toolchain:repo",
+-        "//py/private/toolchain:tools",
+-        "@bazel_lib//lib:repositories",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+     ],
+ )

@@ -1,0 +1,16 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -1,7 +1,5 @@
+ load("@npm//:defs.bzl", "npm_link_all_packages")
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+ alias(
+     name = "format",
+     actual = "//tools/format",
+@@ -19,3 +17,5 @@
+     actual = "//tools/gazelle",
+     tags = ["manual"],  # tag as manual so windows ci does not build it by default
+ )
++
++npm_link_all_packages(name = "node_modules")

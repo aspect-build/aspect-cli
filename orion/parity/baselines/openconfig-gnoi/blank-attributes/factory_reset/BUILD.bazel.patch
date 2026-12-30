@@ -1,0 +1,49 @@
+--- a/factory_reset/BUILD.bazel
++++ b/factory_reset/BUILD.bazel
+@@ -23,15 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "factory_reset_proto",
+-    srcs = ["factory_reset.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "factory_reset_cc_proto",
+     deps = [":factory_reset_proto"],
+@@ -44,6 +35,18 @@
+     deps = [":factory_reset_cc_proto"],
+ )
+ 
++go_library(
++    name = "factory_reset",
++    embed = [":factory_reset_go_proto"],
++    importpath = "github.com/openconfig/gnoi/factory_reset",
++)
++
++proto_library(
++    name = "factory_reset_proto",
++    srcs = ["factory_reset.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++)
++
+ go_proto_library(
+     name = "factory_reset_go_proto",
+     compilers = [
+@@ -52,11 +55,4 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/factory_reset",
+     proto = ":factory_reset_proto",
+-    deps = ["//types"],
+-)
+-
+-go_library(
+-    name = "factory_reset",
+-    embed = [":factory_reset_go_proto"],
+-    importpath = "github.com/openconfig/gnoi/factory_reset",
+ )

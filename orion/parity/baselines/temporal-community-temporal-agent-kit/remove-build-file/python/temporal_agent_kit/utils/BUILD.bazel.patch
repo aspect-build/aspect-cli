@@ -1,0 +1,26 @@
+--- a/python/temporal_agent_kit/utils/BUILD.bazel
++++ b/python/temporal_agent_kit/utils/BUILD.bazel
+@@ -4,14 +4,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "large_payload",
+     srcs = ["large_payload.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//aioboto3",
+         "@pypi//temporalio",
+@@ -22,5 +22,5 @@
+     name = "task_queue",
+     srcs = ["task_queue.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )

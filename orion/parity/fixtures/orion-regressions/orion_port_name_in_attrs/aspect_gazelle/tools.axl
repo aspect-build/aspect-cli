@@ -1,0 +1,12 @@
+aspect.gazelle_rule_kind("tool", {"From": "@t//:r.bzl", "NonEmptyAttrs": ["srcs"], "MergeableAttrs": ["srcs"]})
+
+def prepare(ctx):
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".src")])
+
+def declare(ctx):
+    if len(ctx.sources) == 0:
+        return
+    name = "renamed" if ctx.rel == "other" else "lib"
+    ctx.targets.add(name = "lib", kind = "tool", attrs = {"name": name, "srcs": [s.path for s in ctx.sources]})
+
+aspect.orion_extension(id = "tools", prepare = prepare, declare = declare)

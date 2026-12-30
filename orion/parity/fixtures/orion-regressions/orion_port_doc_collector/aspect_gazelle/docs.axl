@@ -1,0 +1,55 @@
+# A `query_docs` copy_to_bin in each service under `svc/` with .gql documents in its
+# `gen*` directories, and in `svc/schema` an `all_query_docs` filegroup collecting
+# every service's, which `svc/schema` can read as inputs of one action because each
+# service copies its own documents. Which documents count is decided from the path:
+# at a service's root, those under `gen*/`; in a package inside a `gen*` directory,
+# all of its documents; nowhere else.
+
+aspect.gazelle_rule_kind("filegroup", {
+    "MergeableAttrs": ["visibility"],
+    "ResolveAttrs": ["srcs"],
+})
+
+COLLECTOR = "svc/schema"
+PROVIDER = "query_docs"
+SYMBOL = "svc/query_docs"
+
+def _docs_glob(rel):
+    parts = rel.split("/")
+    if len(parts) < 2 or parts[0] != "svc":
+        return None
+    below = parts[2:]
+    if not below:
+        return "gen*/**/*.gql"
+    if below[0].startswith("gen"):
+        return "**/*.gql"
+    return None
+
+def prepare(ctx):
+    glob = _docs_glob(ctx.rel)
+    if glob == None:
+        return aspect.PrepareResult(sources = [])
+    return aspect.PrepareResult(sources = [aspect.SourceGlobs(glob)])
+
+def declare(ctx):
+    if ctx.sources:
+        ctx.targets.add(
+            name = "query_docs",
+            kind = "copy_to_bin",
+            attrs = {
+                "srcs": sorted([s.path for s in ctx.sources]),
+                "visibility": ["//{}:__pkg__".format(COLLECTOR)],
+            },
+            symbols = [aspect.Symbol(id = SYMBOL, provider = PROVIDER)],
+        )
+    else:
+        ctx.targets.remove("query_docs", "copy_to_bin")
+
+    if ctx.rel == COLLECTOR:
+        ctx.targets.add(
+            name = "all_query_docs",
+            kind = "filegroup",
+            attrs = {"srcs": [aspect.Import(id = SYMBOL, provider = PROVIDER, multiple = True)]},
+        )
+
+aspect.orion_extension(id = "query_docs", prepare = prepare, declare = declare)

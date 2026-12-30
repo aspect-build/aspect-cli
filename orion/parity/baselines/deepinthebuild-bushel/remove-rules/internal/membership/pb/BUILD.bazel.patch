@@ -1,0 +1,36 @@
+--- a/internal/membership/pb/BUILD.bazel
++++ b/internal/membership/pb/BUILD.bazel
+@@ -4,17 +4,6 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ 
+-go_library(
+-    name = "pb",
+-    srcs = ["membership.pb.go"],
+-    importpath = "github.com/deepinthebuild/bushel/internal/membership/pb",
+-    visibility = ["//internal/membership:__subpackages__"],
+-    deps = [
+-        "@org_golang_google_protobuf//reflect/protoreflect",
+-        "@org_golang_google_protobuf//runtime/protoimpl",
+-    ],
+-)
+-
+ proto_library(
+     name = "membership_proto",
+     srcs = ["membership.proto"],
+@@ -54,4 +43,15 @@
+         "membership.pb.go",
+     ],
+     gotags = ["bazel"],
++)
++
++go_library(
++    name = "pb",
++    srcs = ["membership.pb.go"],
++    importpath = "github.com/deepinthebuild/bushel/internal/membership/pb",
++    visibility = ["//:__subpackages__"],
++    deps = [
++        "@org_golang_google_protobuf//reflect/protoreflect",
++        "@org_golang_google_protobuf//runtime/protoimpl",
++    ],
+ )

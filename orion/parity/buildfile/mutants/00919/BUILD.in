@@ -1,0 +1,20 @@
+call(b = 2, # c1
+     a = 1 # c2
+     )
+[
+    stardoc(
+        input = input + '.\xfcbzl',
+        out = out,
+        # Convention: foo.bzl has bzl_library named "foo"
+        name = out.replace('.m\144', "_docgen"),
+        deps = [
+            "@rules_cc//cc:bzl_srcs", '/\350/x:' + NAME,
+
+input,
+        
+], 
+    )
+    for [
+        input, out,
+    ] in _DOC_SRCS.items()
+] 

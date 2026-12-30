@@ -1,0 +1,51 @@
+--- a/src/callback_relay/BUILD.bazel
++++ b/src/callback_relay/BUILD.bazel
+@@ -16,25 +16,6 @@
+ 
+ package(default_visibility = ["//:__subpackages__"])
+ 
+-go_library(
+-    name = "callback_relay_lib",
+-    srcs = ["main.go"],
+-    importpath = "github.com/k-sparrow/docling-serve-ray/src/callback_relay",
+-    visibility = ["//visibility:private"],
+-    deps = [
+-        "//src/callback_relay/relay",
+-        "@io_temporal_go_sdk//client",
+-        "@io_temporal_go_sdk//log",
+-    ],
+-)
+-
+-go_binary(
+-    name = "callback_relay",
+-    embed = [":callback_relay_lib"],
+-    pure = "on",
+-    visibility = ["//visibility:public"],
+-)
+-
+ # The go_binary as an image layer, at /callback_relay rather than its Bazel
+ # output path (src/callback_relay/callback_relay_/callback_relay).
+ tar(
+@@ -100,6 +81,22 @@
+     image = ":transitioned_image",
+     remote_tags = ["latest"],
+     repository = "ghcr.io/k-sparrow/docling-serve-ray-callback-relay",
++)
++
++go_library(
++    name = "callback_relay_lib",
++    srcs = ["main.go"],
++    importpath = "github.com/k-sparrow/docling-serve-ray/src/callback_relay",
++    deps = [
++        "//src/callback_relay/relay",
++        "@io_temporal_go_sdk//client",
++        "@io_temporal_go_sdk//log",
++    ],
++)
++
++go_binary(
++    name = "callback_relay",
++    embed = [":callback_relay_lib"],
+ )
+ 
+ go_test(

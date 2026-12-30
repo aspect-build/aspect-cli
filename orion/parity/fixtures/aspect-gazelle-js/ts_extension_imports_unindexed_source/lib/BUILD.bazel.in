@@ -1,0 +1,12 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# gazelle:js disabled
+
+js_library(
+    name = "legacy",
+    srcs = [
+        "x.d.ts",
+        "x.js",
+    ],
+    visibility = ["//visibility:public"],
+)

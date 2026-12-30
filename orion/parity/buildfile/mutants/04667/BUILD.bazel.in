@@ -1,0 +1,17 @@
+def k() -> None: pass
+def k() -> None: pass
+# after a one-line def
+# after a one-line def
+
+
+
+
+
+
+# gazelle:mark true
+
+mark_target(  # #
+
+name = "local-mark")
+
+load("@is-local-test//:rules.bzl", "mark_target", "mark_target",)

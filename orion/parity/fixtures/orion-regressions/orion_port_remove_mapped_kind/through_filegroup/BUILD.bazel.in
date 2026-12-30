@@ -1,0 +1,7 @@
+# gazelle:map_kind lint_test filegroup //tools:lint.bzl
+# gazelle:map_kind filegroup my_fg //tools:fg.bzl
+
+filegroup(
+    name = "stale",
+    srcs = ["a.txt"],
+)

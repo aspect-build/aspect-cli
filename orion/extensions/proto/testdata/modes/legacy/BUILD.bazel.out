@@ -1,0 +1,7 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("//:extra.bzl", "go_proto_library")
+
+proto_library(
+    name = "kept",
+    srcs = ["l.proto"],
+)

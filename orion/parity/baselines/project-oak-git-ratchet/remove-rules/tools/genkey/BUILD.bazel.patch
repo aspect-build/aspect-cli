@@ -1,0 +1,10 @@
+--- a/tools/genkey/BUILD.bazel
++++ b/tools/genkey/BUILD.bazel
+@@ -31,7 +31,6 @@
+ go_test(
+     name = "genkey_test",
+     srcs = ["main_test.go"],
+-    data = [":genkey"],
+     deps = [
+         "//internal/note",
+         "//internal/tlog",

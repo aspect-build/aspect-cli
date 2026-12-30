@@ -1,0 +1,18 @@
+--- a/os/BUILD.bazel
++++ b/os/BUILD.bazel
+@@ -30,6 +30,7 @@
+     deps = [
+         "//bootconfig:bootconfig_proto",
+         "//common:common_proto",
++        "//os:os_proto",
+         "//types:types_proto",
+     ],
+ )
+@@ -55,6 +56,7 @@
+     importpath = "github.com/openconfig/gnoi/os",
+     proto = ":os_proto",
+     deps = [
++        ":os_proto",
+         "//bootconfig",
+         "//common",
+         "//types",

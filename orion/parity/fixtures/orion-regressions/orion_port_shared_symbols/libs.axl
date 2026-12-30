@@ -1,0 +1,17 @@
+"""A `lib` in `libs/foo` and `libs/bar` providing its directory's name as a `pkgname` import, and in `libs/alias` a deferred provider of `pkgname` import `baz`: whatever `foo` resolves to."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["libs/foo", "libs/bar"]:
+        ctx.targets.add("lib", "lib", provides = [generate.Symbol("pkgname", paths.base(ctx.rel))])
+    if ctx.rel == "libs/alias":
+        ctx.targets.provide(generate.Import("pkgname", "foo"), [generate.Symbol("pkgname", "baz")])
+
+libs = generate.language(
+    name = "libs",
+    api = 0,
+    kinds = [generate.kind(name = "lib", loaded_from = "@t//:r.bzl")],
+    generate_rules = _generate_rules,
+)

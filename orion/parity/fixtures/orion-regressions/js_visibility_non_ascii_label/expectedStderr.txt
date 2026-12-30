@@ -1,0 +1,1 @@
+aspect-gazelle: Error running gazelle: Invalid js_visibility: invalid label "//a:bé😀/u00a0/u00ad/u200bc" for visibility: label parse error: name has invalid characters: "//a:bé😀/u00a0/u00ad/u200bc"

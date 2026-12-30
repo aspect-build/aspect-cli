@@ -1,0 +1,6 @@
+load("//:my.bzl", "my_ts")
+
+my_ts(
+    name = "a",
+    srcs = ["lib.ts"],
+)

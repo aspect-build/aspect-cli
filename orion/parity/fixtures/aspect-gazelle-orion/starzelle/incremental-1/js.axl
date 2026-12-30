@@ -1,0 +1,48 @@
+"""A `js_library` per `.js` file, with `deps` from its `import '...'` lines, providing the file's path from the repository root."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.js:
+        imports = [m.named["import"] for m in src.extracted.imports]
+        ctx.targets.add(
+            "js_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [generate.Import("js", i, src = src.path) for i in imports],
+            },
+            provides = [generate.Symbol("js", paths.join(ctx.rel, src.path))],
+        )
+        ctx.index_dirs([i.strip("/") for i in imports])
+
+def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> generate.Indexed | None:
+    """Indexes an existing `js_library` by the files it provides, as generating it would."""
+    srcs = rule.attr("srcs", [])
+    if type(srcs) != "list":
+        return None
+    return generate.Indexed(imports = [generate.ImportSpec("js", paths.join(ctx.rel, s)) for s in srcs if s in ctx.files])
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+dummy_js = generate.language(
+    name = "dummy_js",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "js_library",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"js": generate.match.extensions(".js")},
+    extract = {"imports": generate.extract.regex("import\\s+'(?P<import>[^']+)'", filter = "*.js")},
+    generate_rules = _generate_rules,
+    imports = _imports,
+    resolve = _resolve,
+)

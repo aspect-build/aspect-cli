@@ -1,0 +1,14 @@
+bazel_dep(name = "gazelle_cc", version = """0.6.0""")  # must match go.mod
+
+# Override the gazelle used locally to apply aspect patches
+single_version_override(
+    module_name = "gazelle",
+    patch_strip = 1,
+    patches =
+        [
+            # c236
+            "//pkg/git:gazelle-gitignore.patch",
+            "//patches:bazelbuild_bazel-gazelle_aspect-watchman.patch",
+            "//patches:bazelbuild_bazel-gazelle_aspect-cli.patch",
+        ],
+)

@@ -1,0 +1,2 @@
+# gazelle:app_strict true
+# gazelle:app_extra //lib:z

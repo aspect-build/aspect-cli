@@ -1,0 +1,5 @@
+filegroup(
+    name = "files",
+    srcs = glob(["*.axl"]) + ["MODULE.aspect"],
+    visibility = ["//crates/orion-core:__pkg__"],
+)

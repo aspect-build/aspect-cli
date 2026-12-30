@@ -1,0 +1,7 @@
+--- a/cpp_formatting/rename_variables_lib.cpp
++++ b/cpp_formatting/rename_variables_lib.cpp
+@@ -1,3 +1,4 @@
++#include "e2e/testdata/mini_repo/mini/geometry.h"
+ #include "cpp_formatting/rename_variables_lib.h"
+ 
+ #include <algorithm>

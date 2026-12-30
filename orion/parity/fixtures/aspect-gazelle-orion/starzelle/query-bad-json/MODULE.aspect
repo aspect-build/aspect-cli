@@ -1,0 +1,1 @@
+use_generate_language("bad-json.axl", "bad_json_test")

@@ -8,7 +8,7 @@ bazel_dep(name = "aspect_rules_lint", version = "2.5.2")
 bazel_dep(name = "rules_nodejs", version = "6.7.3")  # Transitive dep; bump for bazel9
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "bazelrc-preset.bzl", version = "1.9.2")
-bazel_dep(name = "buildifier_prebuilt", version = "8.5.1.2")
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2")
 bazel_dep(name = "gazelle", version = "0.51.3")  # for the build-from-source `//tools/gazelle:gazelle_from_source` regression target; the prebuilt binary is what most users will want
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.25")  # referenced by .bazelrc (use_libtool_on_macos flag)
@@ -115,6 +115,13 @@ crate.annotation(
     patch_args = ["-p1"],
     patches = ["//patches:starlark+0.14.2.patch"],
     # Optimized in every compilation mode; see starlark_map's above.
+    rustc_flags = ["-Copt-level=3"],
+)
+
+# The parser generator the build script of //crates/tree-sitter-typescript-orion
+# runs, optimized in every compilation mode: it generates both grammars.
+crate.annotation(
+    crate = "tree-sitter-generate",
     rustc_flags = ["-Copt-level=3"],
 )
 crate.annotation(

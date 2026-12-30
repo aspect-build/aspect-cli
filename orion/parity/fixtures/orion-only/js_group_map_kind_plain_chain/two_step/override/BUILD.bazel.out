@@ -1,0 +1,12 @@
+load("//tools:jest.bzl", "jest_test")
+load("//tools:vitest.bzl", "vitest_test")
+
+# vitest from here down: the existing jest_test takes the new kind, which no
+# plain mapping renames.
+# aspect:map_kind ts_project:{dirname}_tests vitest_test //tools:vitest.bzl
+
+vitest_test(
+    name = "override_tests",
+    testonly = True,
+    srcs = ["lib.spec.ts"],
+)

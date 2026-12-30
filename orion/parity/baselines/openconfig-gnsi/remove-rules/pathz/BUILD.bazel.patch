@@ -1,0 +1,46 @@
+--- a/pathz/BUILD.bazel
++++ b/pathz/BUILD.bazel
+@@ -6,17 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-proto_library(
+-    name = "pathz_proto",
+-    srcs = [
+-        "pathz.proto",
+-    ],
+-    import_prefix = "github.com/openconfig/gnsi",
+-    deps = [
+-        "@openconfig_gnmi//proto/gnmi:gnmi_proto",
+-    ],
+-)
+-
+ ##############################################################################
+ # C++
+ ##############################################################################
+@@ -35,6 +24,14 @@
+ ##############################################################################
+ # Go
+ ##############################################################################
++
++proto_library(
++    name = "pathz_proto",
++    srcs = ["pathz.proto"],
++    import_prefix = "github.com/openconfig/gnsi",
++    deps = ["@openconfig_gnmi//proto/gnmi:gnmi_proto"],
++)
++
+ go_proto_library(
+     name = "pathz_go_proto",
+     compilers = [
+@@ -43,9 +40,7 @@
+     ],
+     importpath = "github.com/openconfig/gnsi/pathz",
+     proto = ":pathz_proto",
+-    deps = [
+-        "@openconfig_gnmi//proto/gnmi",
+-    ],
++    deps = ["@openconfig_gnmi//proto/gnmi"],
+ )
+ 
+ go_library(

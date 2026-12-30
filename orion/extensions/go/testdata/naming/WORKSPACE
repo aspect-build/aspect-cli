@@ -1,0 +1,1 @@
+# gazelle:repository go_repository name=com_example_dep importpath=example.com/dep build_naming_convention=import

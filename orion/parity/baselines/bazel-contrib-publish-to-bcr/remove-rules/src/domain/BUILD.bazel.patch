@@ -1,0 +1,51 @@
+--- a/src/domain/BUILD.bazel
++++ b/src/domain/BUILD.bazel
+@@ -1,6 +1,13 @@
+ load("//bazel/jest:defs.bzl", "jest_test")
+ load("//bazel/ts:defs.bzl", "ts_project")
+ 
++jest_test(
++    name = "test",
++    data = [
++        ":domain_tests",
++    ],
++)
++
+ ts_project(
+     name = "domain",
+     srcs = [
+@@ -24,7 +31,6 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = ["//src:__subpackages__"],
+     deps = [
+         "//:node_modules/@nestjs/common",
+         "//:node_modules/@types/diff",
+@@ -67,25 +73,17 @@
+     deps = [
+         ":domain",
+         "//:node_modules/@types/diff",
+-        "//:node_modules/@types/jest",  # keep
+         "//:node_modules/@types/node",
+         "//:node_modules/@types/tar",
+         "//:node_modules/axios",
+         "//:node_modules/axios-retry",
+         "//:node_modules/diff",
+-        "//:node_modules/jest-extended",  # keep
++        "//:node_modules/jest-extended",
+         "//:node_modules/jest-mock",
+         "//:node_modules/tar",
+         "//src/infrastructure",
+         "//src/infrastructure/xzdec",
+         "//src/infrastructure/zstdec",
+         "//src/test",
+-    ],
+-)
+-
+-jest_test(
+-    name = "test",
+-    data = [
+-        ":domain_tests",
+     ],
+ )

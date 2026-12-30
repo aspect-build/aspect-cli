@@ -1,0 +1,23 @@
+# A `bundle` of each directory's `.src` files. `# gazelle:bundles disabled`
+# turns the extension off in a directory and those below, until
+# `# gazelle:bundles enabled`.
+
+aspect.gazelle_rule_kind("bundle", {
+    "From": "@acme//rules:bundle.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+def prepare(ctx):
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".src")])
+
+def declare(ctx):
+    if len(ctx.sources) == 0:
+        return
+    ctx.targets.add(name = "bundle", kind = "bundle", attrs = {"srcs": [s.path for s in ctx.sources]})
+
+aspect.orion_extension(
+    id = "bundles",
+    prepare = prepare,
+    declare = declare,
+)

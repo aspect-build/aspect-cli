@@ -1,0 +1,14 @@
+# gazelle:item_tier gold
+
+load("//tools:items.bzl", "mid_rule")
+
+mid_rule(
+    name = "m",
+    srcs = ["old.item"],
+)
+
+genrule(
+    name = "hand",
+    outs = ["hand.txt"],
+    cmd = "touch $@",
+)

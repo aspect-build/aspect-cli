@@ -1,0 +1,16 @@
+"""Declares `x_group` again, with mergeable `srcs` and `data`, and adds one in `web`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel == "web":
+        ctx.targets.add("x_group", "grp", attrs = {"srcs": ["b.x"], "data": ["b.d"]})
+
+sb = generate.language(
+    name = "sb",
+    api = 0,
+    kinds = [
+        generate.kind(name = "x_group", loaded_from = "@acme_rules//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs", "data"]),
+    ],
+    generate_rules = _generate_rules,
+)

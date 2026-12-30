@@ -1,0 +1,12 @@
+load("//tools:files.bzl", "legacy_copy")
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+
+copy_to_bin(
+    name = "files",
+    srcs = ["main.cfg"],
+)
+
+legacy_copy(
+    name = "legacy_files",
+    srcs = ["main.cfg"],
+)

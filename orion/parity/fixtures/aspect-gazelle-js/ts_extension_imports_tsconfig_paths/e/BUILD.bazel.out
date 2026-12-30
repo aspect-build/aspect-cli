@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "e",
+    srcs = ["js.ts"],
+    no_emit = True,
+    tsconfig = "//:tsconfig",
+)

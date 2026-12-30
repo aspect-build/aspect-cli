@@ -1,0 +1,12 @@
+load("@rules_proto//proto:defs.bzl", "proto_lang_toolchain", "proto_library", "unknown_symbol")
+
+proto_library(
+    name = "a_proto",
+    srcs = ["a.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_lang_toolchain(
+    name = "toolchain",
+    command_line = "--x_out=$(OUT)",
+)

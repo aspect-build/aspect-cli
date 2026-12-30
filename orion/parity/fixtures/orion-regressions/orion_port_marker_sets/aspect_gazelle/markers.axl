@@ -1,0 +1,37 @@
+# A `marker_set` named `markers` at the root of each app under `apps/`, and one named
+# `sub_markers` in every existing Bazel package below it. Only existing packages get
+# one: declaring anywhere else would create a BUILD file. An app that is a native
+# crate only (a `native.toml` and no `manifest.json`) gets none, and loses the one
+# it has.
+
+aspect.gazelle_rule_kind("marker_set", {
+    "From": "@acme_lint//:markers.bzl",
+    "MergeableAttrs": [],
+    "ResolveAttrs": [],
+})
+
+def _app_depth(rel):
+    """Directories below apps/<name>, or -1 outside an app."""
+    parts = rel.split("/")
+    if len(parts) < 2 or parts[0] != "apps":
+        return -1
+    return len(parts) - 2
+
+def declare(ctx):
+    depth = _app_depth(ctx.rel)
+    if depth < 0 or not ctx.has_file("BUILD.bazel"):
+        return
+    if depth == 0 and ctx.has_file("native.toml") and not ctx.has_file("manifest.json"):
+        ctx.targets.remove("markers", "marker_set")
+        return
+    ctx.targets.add(
+        name = "markers" if depth == 0 else "sub_markers",
+        kind = "marker_set",
+        attrs = {},
+    )
+
+aspect.orion_extension(
+    id = "marker_sets",
+    prepare = lambda _: aspect.PrepareResult(sources = []),
+    declare = declare,
+)

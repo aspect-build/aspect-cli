@@ -1,0 +1,11 @@
+gazelle: //d: could not find a library providing header - '#include "missing_d.h"' at d/d.cc:1
+gazelle: Found 9 error(s):
+gazelle:   %WORKSPACEPATH%/a/sub/sbad.cc:1:10: expected <system_include_path> or "string literal", got identifier
+gazelle:   %WORKSPACEPATH%/a/bad.cc:1:10: expected <system_include_path> or "string literal", got identifier
+gazelle:   %WORKSPACEPATH%/b/bad2.cc:1:10: expected <system_include_path> or "string literal", got identifier
+gazelle:   %WORKSPACEPATH%/c/c.cc:1:10: expected <system_include_path> or "string literal", got unknown token
+gazelle:   //a/sub: could not find a library providing header - '#include "missing_sub.h"' at a/sub/s.cc:1
+gazelle:   //a: could not find a library providing header - '#include "missing_a_h.h"' at a/a.h:1
+gazelle:   //a: could not find a library providing header - '#include "missing_a_cc.h"' at a/a.cc:2
+gazelle:   //a:a_test: could not find a library providing header - '#include "missing_test.h"' at a/a_test.cc:1
+gazelle:   //b:main: could not find a library providing header - '#include "missing_b.h"' at b/main.cc:1

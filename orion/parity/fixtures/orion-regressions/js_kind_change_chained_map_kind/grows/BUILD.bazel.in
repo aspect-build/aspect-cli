@@ -1,0 +1,9 @@
+# index.ts was added, so this js_library becomes a ts_project, mapped to the
+# end of the chain.
+
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "grows",
+    srcs = ["index.d.ts"],
+)

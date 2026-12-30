@@ -1,0 +1,13 @@
+"""A language whose `configure` fails the run."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    fail("no prepare for you!")
+
+errors = generate.language(
+    name = "errors",
+    api = 0,
+    configure = _configure,
+    generate_rules = lambda ctx: None,
+)

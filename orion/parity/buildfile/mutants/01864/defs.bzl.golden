@@ -1,0 +1,12 @@
+func()
+
+y: int
+z: typing.Mapping[
+    str,  # TODO: x
+    typing  # note
+        .Sequence[
+        int
+    ]  # TODO: x
+] = {
+    #
+}

@@ -1,0 +1,4 @@
+module(
+    name = "foo",
+    repo_name = "bar",
+)

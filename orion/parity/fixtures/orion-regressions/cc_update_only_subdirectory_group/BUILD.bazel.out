@@ -1,0 +1,18 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# gazelle:generation_mode update_only
+# gazelle:cc_group subdirectory
+# gazelle:cc_group_subdirectory_test tests
+
+cc_library(
+    name = "cc_update_only_subdirectory_group",
+    srcs = ["lib.cc"],
+    hdrs = ["lib.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "cc_update_only_subdirectory_group_test",
+    srcs = ["tests/check.cc"],
+    deps = [":cc_update_only_subdirectory_group"],
+)

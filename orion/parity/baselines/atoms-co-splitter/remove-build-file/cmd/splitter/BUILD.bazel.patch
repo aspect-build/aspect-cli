@@ -1,0 +1,14 @@
+--- a/cmd/splitter/BUILD.bazel
++++ b/cmd/splitter/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "splitter_lib",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["main.go"],
+     importpath = "go.atoms.co/splitter/cmd/splitter",
+     visibility = ["//visibility:private"],
+     deps = ["//cmd/splitter/cmd"],

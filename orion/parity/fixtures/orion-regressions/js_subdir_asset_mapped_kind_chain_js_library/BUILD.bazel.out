@@ -1,0 +1,16 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//:my2.bzl", "my_lib2")
+
+# gazelle:map_kind js_library my_lib //:my.bzl
+# gazelle:map_kind my_lib my_lib2 //:my2.bzl
+
+my_lib2(
+    name = "imgs",
+    srcs = ["img/logo.svg"],
+)
+
+ts_project(
+    name = "root",
+    srcs = ["main.ts"],
+    assets = ["img/logo.svg"],
+)

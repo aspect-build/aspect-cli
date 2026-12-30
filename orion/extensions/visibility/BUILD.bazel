@@ -1,0 +1,11 @@
+filegroup(
+    name = "files",
+    srcs = [
+        "MODULE.aspect",
+        "visibility.axl",
+    ] + glob(["testdata/**"]),
+    visibility = [
+        "//crates/aspect-cli:__pkg__",
+        "//crates/orion-core:__pkg__",
+    ],
+)

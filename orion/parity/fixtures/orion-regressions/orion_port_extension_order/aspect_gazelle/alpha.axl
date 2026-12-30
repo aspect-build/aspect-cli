@@ -1,0 +1,19 @@
+# An `alpha_rule` of each directory's `.item` files, with the shared `item_tier`,
+# which this extension declares too.
+
+load("aspect_gazelle/lib/common.axl", "TIER", "item_attrs", "item_prepare")
+
+aspect.gazelle_rule_kind("alpha_rule", {"From": "//tools:items.bzl", "MergeableAttrs": ["srcs", "tier"]})
+
+def declare(ctx):
+    if ctx.sources:
+        ctx.targets.add(name = "a", kind = "alpha_rule", attrs = item_attrs(ctx, True))
+    else:
+        ctx.targets.remove("a")
+
+aspect.orion_extension(
+    id = "alpha",
+    properties = {TIER: aspect.Property(type = "string", default = "basic")},
+    prepare = item_prepare,
+    declare = declare,
+)

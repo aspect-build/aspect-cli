@@ -1,0 +1,11 @@
+# gazelle:s foo
+# gazelle:s_defaults asdf
+
+# gazelle:sa foo, bar
+# gazelle:sa_defaults asdf, fdsa
+
+# gazelle:b foo
+# gazelle:b_defaults foo, bar
+
+# gazelle:n 123456
+# gazelle:n_defaults foo, 5432

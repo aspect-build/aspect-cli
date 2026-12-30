@@ -89,6 +89,10 @@ pub struct Env {
     /// `config_link_format` itself, which reads no file in this crate's unit
     /// tests.
     pub config_editor: fn() -> Option<Option<bazel::console::links::LinkFormat>>,
+    /// The generate languages the run's modules declare with
+    /// `use_generate_language`, and the root's `generate_language_order`,
+    /// which `ctx.aspect.generate` loads.
+    pub generate_languages: Arc<orion_axl::Declarations>,
     /// Whether the task's console lays out as `agent`, so every mark the run
     /// draws is the built-in one whatever the theme: `theme.mark` reads it,
     /// as the console does ([`crate::console::Console::with_palette`]). Set
@@ -130,6 +134,7 @@ impl Env {
             coding_agent: crate::agent::detected(|name| std::env::var_os(name)),
             verbose: crate::diag::Verbose::from_env(|name| std::env::var_os(name)),
             config_editor: crate::out::config_link_format,
+            generate_languages: Arc::default(),
             builtin_marks: Arc::default(),
         };
         crate::theme::register(&env.theme_inputs, &env.theme);

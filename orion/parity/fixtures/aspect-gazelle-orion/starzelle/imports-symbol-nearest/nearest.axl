@@ -1,0 +1,29 @@
+"""A `loc_provider` in each directory with a `.prov` file, providing `loc` by name, and a `loc_consumer` in each directory with a `.cons` file, importing it.
+
+Several directories provide `loc` and no rule does, so an import of it resolves to the provider in the nearest enclosing package of the importer, else to the first provider."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.files:
+        if src.path.endswith(".prov"):
+            ctx.targets.add("loc_provider", "provider")
+            ctx.targets.provide("provider", [generate.Symbol("p", "loc")])
+        elif src.path.endswith(".cons"):
+            ctx.targets.add("loc_consumer", "consumer", attrs = {"dep": generate.Import("p", "loc")})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+nearest = generate.language(
+    name = "nearest",
+    api = 0,
+    kinds = [
+        generate.kind(name = "loc_provider", loaded_from = "@nearest-test//:rules.bzl"),
+        generate.kind(name = "loc_consumer", loaded_from = "@nearest-test//:rules.bzl", resolve = ["dep"]),
+    ],
+    sources = {"files": generate.match.extensions(".prov", ".cons")},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

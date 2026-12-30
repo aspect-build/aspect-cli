@@ -1,0 +1,16 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+proto_library(
+    name = "a_proto",
+    srcs = [
+        "a.proto",
+        "a2.proto",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//b:b_proto",
+        "//missing:missing_proto",
+        "//third_party:x_proto",
+        "@com_google_protobuf//:any_proto",
+    ],
+)

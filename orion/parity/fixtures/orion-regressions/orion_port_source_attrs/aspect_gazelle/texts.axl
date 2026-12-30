@@ -1,0 +1,22 @@
+# Adds an `x_files` of each package's `.txt` files, passing the sources themselves
+# as attribute values.
+
+aspect.gazelle_rule_kind("x_files", {
+    "From": "@acme_rules//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "main"],
+})
+
+def prepare(ctx):
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".txt")])
+
+def declare(ctx):
+    if len(ctx.sources) == 0:
+        return
+    ctx.targets.add(name = "texts", kind = "x_files", attrs = {
+        "srcs": ctx.sources,
+        "main": ctx.sources[0],
+        "by_name": {"first": ctx.sources[0]},
+    })
+
+aspect.orion_extension(id = "texts", prepare = prepare, declare = declare)

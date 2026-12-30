@@ -1,0 +1,6 @@
+Unknown ts_project attribute to ignore: "été"
+
+Ignored attributes must be the ts_project attribute, not the tsconfig.json option name
+aspect-gazelle: Error running gazelle: Failed to validate dependencies for target "//:root":
+
+Import "./née" from "café.ts" is an unknown js dependency

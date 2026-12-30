@@ -1,0 +1,2 @@
+# The library follows the plain mapping, the tests group its own.
+# gazelle:map_kind ts_project my_ts_project //tools:kinds.bzl

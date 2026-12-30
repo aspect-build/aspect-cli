@@ -1,0 +1,39 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@aspect-test/a':
+        specifier: 5.0.1
+        version: 5.0.1
+      '@aspect-test/b':
+        specifier: 5.0.2
+        version: 5.0.2
+      '@aspect-test/c':
+        specifier: 2.0.2
+        version: 2.0.2
+      '@aspect-test/d':
+        specifier: 5.0.3
+        version: 5.0.3
+      jquery:
+        specifier: 3.6.1
+        version: 3.6.1
+    peerDependencies:
+      '@aspect-test/e':
+        specifier: 5.0.4
+        version: 5.0.4
+      '@aspect-test/f':
+        specifier: 5.0.5
+        version: 5.0.5
+      '@aspect-test/g':
+        specifier: 5.0.6
+        version: 5.0.6
+    devDependencies:
+      '@types/jquery':
+        specifier: 3.6.1
+        version: 3.6.1

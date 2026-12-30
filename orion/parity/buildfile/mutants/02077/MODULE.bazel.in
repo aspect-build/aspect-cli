@@ -1,0 +1,7 @@
+    
+﻿# Go modules
+    
+    
+    
+
+go_deps = use_extension('@g\141zelle//:extensions.bzl', 'go_depsé')

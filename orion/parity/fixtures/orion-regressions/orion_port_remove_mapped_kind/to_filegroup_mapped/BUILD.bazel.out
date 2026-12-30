@@ -1,0 +1,8 @@
+load("//tools:lint.bzl", "filegroup")
+
+# gazelle:map_kind lint_test filegroup //tools:lint.bzl
+
+filegroup(
+    name = "other",
+    srcs = ["b.txt"],
+)

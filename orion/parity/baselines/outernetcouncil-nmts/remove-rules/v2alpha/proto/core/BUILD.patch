@@ -1,0 +1,33 @@
+--- a/v2alpha/proto/core/BUILD
++++ b/v2alpha/proto/core/BUILD
+@@ -100,15 +100,6 @@
+     ],
+ )
+ 
+-go_test(
+-    name = "core_test",
+-    srcs = ["packet_test.go"],
+-    deps = [
+-        ":core_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-    ],
+-)
+-
+ ts_proto_library(
+     name = "classifier_ts_proto",
+     # Don't attempt to add source files.
+@@ -142,5 +133,14 @@
+         "//v2alpha/proto/types/ieee:ieee802_ts_proto",
+         "//v2alpha/proto/types/ietf:common_ts_proto",
+         "//v2alpha/proto/types/ietf:inet_ts_proto",
++    ],
++)
++
++go_test(
++    name = "core_test",
++    srcs = ["packet_test.go"],
++    deps = [
++        ":core_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
+     ],
+ )

@@ -1,0 +1,22 @@
+"""The builtin Starlark formatting profiles.
+
+`DEFAULT` is the profile for formatting: buildifier's, at the buildtools
+release the formatter reproduces. Derive a profile with `profiles.derive` (see
+profile.axl).
+
+New and experimental: these profiles are not documented yet, and their schema
+(`Profile`, `Tables`, `derive`) may change without notice.
+"""
+
+load("@aspect//starlark_format/axl.axl", _axl = "PROFILE")
+load("@aspect//starlark_format/buildifier.axl", _buildifier = "PROFILE")
+load("@aspect//starlark_format/profile.axl", _Profile = "Profile", _Tables = "Tables", _derive = "derive")
+
+profiles = namespace(
+    buildifier = _buildifier,
+    axl = _axl,
+    DEFAULT = _buildifier,
+    Profile = _Profile,
+    Tables = _Tables,
+    derive = _derive,
+)

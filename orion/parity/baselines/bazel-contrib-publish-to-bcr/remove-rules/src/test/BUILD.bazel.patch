@@ -1,0 +1,13 @@
+--- a/src/test/BUILD.bazel
++++ b/src/test/BUILD.bazel
+@@ -9,9 +9,5 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = ["//src/domain:__pkg__"],
+-    deps = [
+-        "//:node_modules/@types/jest",  # keep
+-        "//:node_modules/@types/node",
+-    ],
++    deps = ["//:node_modules/@types/node"],
+ )

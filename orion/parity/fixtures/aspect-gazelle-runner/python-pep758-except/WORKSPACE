@@ -1,0 +1,4 @@
+# Python 3.14 (PEP 758) allows an except clause to list several exception types
+# without parentheses. The module parses without errors (gazelle prints no parse
+# warning) and the imports inside and after the try statement are found.
+workspace(name = "python-pep758-except")

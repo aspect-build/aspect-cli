@@ -1,20 +1,24 @@
-//! The dialect and base globals of AXL task files, `config.axl` and
-//! `MODULE.aspect` files.
+//! The dialect and base globals of AXL files.
 //!
-//! Each of those contexts takes [`dialect`] and [`globals`] from here and adds
-//! what it offers on top: task files and `config.axl` the task runtime's
-//! globals, `MODULE.aspect` its dependency and `use_*` declarations. The AXL
+//! AXL is one language with several evaluation contexts: task files and
+//! `config.axl` (axl-runtime), `MODULE.aspect` files, the languages
+//! `aspect generate` runs (orion-axl), and formatting profiles
+//! (bazel-starlark-profile). Each takes [`dialect`] and [`globals`] from here
+//! and adds what its context offers on top: task files and `config.axl` the
+//! task runtime's globals, `MODULE.aspect` its dependency and `use_*`
+//! declarations, the generate engine its `fail` with failure codes. The AXL
 //! test runner evaluates with the task files' dialect and globals, and the API
 //! docs are generated from those globals. The launcher's `version.axl` parser
-//! and the language server's parser use dialects of their own.
+//! and the language server's parser use dialects of their own. What is here is
+//! pure: nothing in it reaches outside the evaluation.
 
 use starlark::environment::{GlobalsBuilder, LibraryExtension};
 use starlark::starlark_module;
 use starlark::syntax::{Dialect, DialectTypes};
 use starlark::values::{Heap, Value};
 
-/// The Starlark dialect of task files and `config.axl`. `MODULE.aspect`
-/// starts from it and turns off `def`, `lambda` and `load`.
+/// The Starlark dialect of AXL files. `MODULE.aspect` starts from it and
+/// turns off `def`, `lambda` and `load`.
 pub fn dialect() -> Dialect {
     Dialect {
         enable_def: true,
@@ -30,11 +34,11 @@ pub fn dialect() -> Dialect {
     }
 }
 
-/// The globals task files, `config.axl` and `MODULE.aspect` share: the
-/// Starlark standard library with the value types (`record`, `enum`,
-/// `struct`, `namespace`, `set`, typing), the debugging and printing helpers,
-/// and AXL's `json`, which adds `try_decode` and `encode(indent = ...)` to the
-/// stdlib's and raises where the stdlib's `decode` crashes.
+/// The base globals of AXL files: the Starlark standard library with the
+/// value types (`record`, `enum`, `struct`, `namespace`, `set`, typing), the
+/// debugging and printing helpers, and AXL's `json`, which adds `try_decode`
+/// and `encode(indent = ...)` to the stdlib's and raises where the stdlib's
+/// `decode` crashes.
 pub fn globals() -> GlobalsBuilder {
     let mut globals = GlobalsBuilder::extended_by(&[
         LibraryExtension::Breakpoint,

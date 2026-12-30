@@ -1,0 +1,23 @@
+--- a/hello/cpp/BUILD.bazel
++++ b/hello/cpp/BUILD.bazel
+@@ -7,14 +7,14 @@
+     visibility = ["//visibility:public"],
+ )
+ 
+-cc_binary(
+-    name = "main",
+-    srcs = ["main.cc"],
+-    deps = [":hello"],
+-)
+-
+ cc_test(
+     name = "hello_test",
+     srcs = ["hello_test.cc"],
++    deps = [":hello"],
++)
++
++cc_binary(
++    name = "main",
++    srcs = ["main.cc"],
+     deps = [":hello"],
+ )

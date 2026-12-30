@@ -1,0 +1,3 @@
+load("//tools:wrap.bzl", "my_wrap")
+
+# gazelle:alias_kind my_wrap lint_test

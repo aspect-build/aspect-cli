@@ -1,0 +1,50 @@
+"""A `cfg_provider` where `.cfg` files are, a `self_rule` where `.self` files are, and a `cfg_consumer` in every directory, each importing the nearest `config` up the tree."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+_PROVIDER = "cfg-test"
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.default:
+        ctx.targets.add(
+            "cfg_provider",
+            "config",
+            attrs = {},
+            provides = [generate.Symbol(_PROVIDER, paths.join(ctx.rel, "config"))],
+        )
+    if ctx.sources.self:
+        ctx.targets.add(
+            "self_rule",
+            "self_rule",
+            attrs = {"self_cfg": generate.Import(_PROVIDER, "self_id", ancestor = True, optional = True)},
+            provides = [generate.Symbol(_PROVIDER, paths.join(ctx.rel, "self_id"))],
+        )
+    ctx.targets.add(
+        "cfg_consumer",
+        "consumer",
+        attrs = {
+            "cfg": generate.Import(_PROVIDER, "config", ancestor = True),
+            "missing": generate.Import(_PROVIDER, "no-such-symbol", ancestor = True, optional = True),
+        },
+    )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+orion_language = generate.language(
+    name = "orion",
+    api = 0,
+    kinds = [
+        generate.kind(name = "cfg_provider", loaded_from = "@ancestor-test//:rules.bzl"),
+        generate.kind(name = "cfg_consumer", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["cfg", "missing"]),
+        generate.kind(name = "self_rule", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["self_cfg"]),
+    ],
+    sources = {
+        "default": generate.match.extensions(".cfg"),
+        "self": generate.match.extensions(".self"),
+    },
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

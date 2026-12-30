@@ -1,0 +1,18 @@
+--- a/tools/gen_tlog_policy/BUILD.bazel
++++ b/tools/gen_tlog_policy/BUILD.bazel
+@@ -28,14 +28,10 @@
+ go_binary(
+     name = "gen_tlog_policy",
+     embed = [":gen_tlog_policy_lib"],
+-    # Only used by the tlog-policy genrules in this repository; not part of
+-    # the public API.
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+     name = "gen_tlog_policy_test",
+     srcs = ["gen_tlog_policy_test.go"],
+-    args = ["--binary=$(rootpath :gen_tlog_policy)"],
+-    data = [":gen_tlog_policy"],
+ )

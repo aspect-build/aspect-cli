@@ -1,0 +1,84 @@
+# Two extensions in one file.
+#
+# bundle_groups: each `# gazelle:bundle_group <name> <glob> [<glob> ...]` line makes a
+# source group of the package's files the globs match, and a `bundle` of them named
+# after the group. A directory's own lines replace those it inherits. A group that
+# matches nothing removes its rule and adds it again empty, which leaves no rule
+# where one existed and a bare one where none did; a directory where no group
+# matches anything is left alone.
+#
+# lock_members: in `web`, a `bundle` of the manifests of the workspace members its
+# lockfile lists under `members`, one `libs/<name>` package each.
+
+BUNDLE_GROUP = "bundle_group"
+
+aspect.gazelle_rule_kind("bundle", {
+    "From": "@acme_web//rules:bundle.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+    "ResolveAttrs": ["deps"],
+})
+
+def prepare_groups(ctx):
+    values = ctx.properties[BUNDLE_GROUP]
+    if not values:
+        return None
+    sources = {}
+    for entry in values:
+        parts = entry.split()
+        if len(parts) < 2:
+            fail("Syntax # gazelle:{} name glob [glob ...]".format(BUNDLE_GROUP))
+        if parts[0] not in sources:
+            sources[parts[0]] = []
+        for glob in parts[1:]:
+            sources[parts[0]].append(aspect.SourceGlobs(glob))
+    return aspect.PrepareResult(sources = sources)
+
+def declare_groups(ctx):
+    # len() counts the sources of every group, so a directory none of whose groups
+    # matches a file is left alone.
+    if ctx.sources == None or len(ctx.sources) == 0:
+        return
+    for name in dir(ctx.sources):
+        if name == "default":
+            continue
+        srcs = getattr(ctx.sources, name)
+        if len(srcs) == 0:
+            ctx.targets.remove(name, "bundle")
+        ctx.targets.add(name = name, kind = "bundle", attrs = {"srcs": srcs})
+
+aspect.orion_extension(
+    id = "bundle_groups",
+    properties = {BUNDLE_GROUP: aspect.Property(type = "[]string")},
+    prepare = prepare_groups,
+    declare = declare_groups,
+)
+
+LOCKFILE = "workspace.lock.yaml"
+
+def prepare_members(ctx):
+    if ctx.rel != "web":
+        return None
+    return aspect.PrepareResult(
+        sources = [aspect.SourceFiles(LOCKFILE)],
+        queries = {"members": aspect.YamlQuery(query = '.members | keys | .[] | select(test("^libs/[^/]+$"))', filter = LOCKFILE)},
+    )
+
+def declare_members(ctx):
+    if ctx.rel != "web":
+        return
+    manifests = []
+    for src in ctx.sources:
+        if src.path == LOCKFILE:
+            manifests = ["//web/{}:manifest".format(m) for m in src.query_results["members"]]
+    ctx.targets.add(
+        name = "all_manifests",
+        kind = "bundle",
+        attrs = {"srcs": manifests, "visibility": ["//visibility:public"]},
+    )
+
+aspect.orion_extension(
+    id = "lock_members",
+    prepare = prepare_members,
+    declare = declare_members,
+)

@@ -1,0 +1,137 @@
+--- a/python/temporal_agent_kit/ai_sdks/google_genai_plugin/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/google_genai_plugin/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_google_genai_plugin",
+         ":_interactions_conversation",
+@@ -17,7 +17,7 @@
+     name = "_errors",
+     srcs = ["_errors.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//google_genai",
+         "@pypi//temporalio",
+@@ -28,7 +28,7 @@
+     name = "_gemini_activity",
+     srcs = ["_gemini_activity.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_errors",
+         ":_interactions_activity",
+@@ -45,7 +45,7 @@
+     name = "_google_genai_plugin",
+     srcs = ["_google_genai_plugin.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_gemini_activity",
+         "@pypi//google_auth",
+@@ -58,7 +58,7 @@
+     name = "_interactions_activity",
+     srcs = ["_interactions_activity.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_errors",
+         ":_interactions_models",
+@@ -74,7 +74,7 @@
+     name = "_interactions_conversation",
+     srcs = ["_interactions_conversation.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//google_genai",
+         "@pypi//pydantic",
+@@ -86,7 +86,7 @@
+     name = "_interactions_models",
+     srcs = ["_interactions_models.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -94,7 +94,7 @@
+     name = "_interactions_workflow",
+     srcs = ["_interactions_workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//google_genai"],
+ )
+ 
+@@ -102,7 +102,7 @@
+     name = "_models",
+     srcs = ["_models.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:stream_context",
+         "@pypi//google_genai",
+@@ -114,7 +114,7 @@
+     name = "_temporal_api_client",
+     srcs = ["_temporal_api_client.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_models",
+         "//python/temporal_agent_kit:agent_workflow",
+@@ -127,7 +127,7 @@
+     name = "_temporal_async_client",
+     srcs = ["_temporal_async_client.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_temporal_api_client",
+         ":_temporal_file_search_stores",
+@@ -142,7 +142,7 @@
+     name = "_temporal_file_search_stores",
+     srcs = ["_temporal_file_search_stores.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_models",
+         ":_temporal_api_client",
+@@ -155,7 +155,7 @@
+     name = "_temporal_files",
+     srcs = ["_temporal_files.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_models",
+         ":_temporal_api_client",
+@@ -169,7 +169,7 @@
+     name = "_temporal_interactions",
+     srcs = ["_temporal_interactions.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_interactions_models",
+         ":_temporal_api_client",
+@@ -182,7 +182,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_temporal_api_client",
+         ":_temporal_async_client",

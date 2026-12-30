@@ -1,0 +1,11 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# Without `nearest` a relative specifier is a fixed file, relative to the
+# package declaring it, so sub-packages inheriting it get the same file.
+# gazelle:js_import ../theme.yml
+
+ts_project(
+    name = "consumer",
+    srcs = ["c.ts"],
+    deps = ["//plain:theme_yaml"],
+)

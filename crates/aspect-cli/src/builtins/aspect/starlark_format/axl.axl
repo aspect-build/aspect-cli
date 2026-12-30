@@ -1,0 +1,21 @@
+"""The formatting profile of `.axl` files: buildifier's generic Starlark formatting, without file types or BUILD-file rewrites.
+
+Its grammar is buildifier's, so `cast` and `isinstance` are keywords: a file
+that uses either as a name, attribute or keyword argument, or calls one with a
+type argument that is not a type expression (such as `isinstance(x, type(y))`),
+does not parse under this profile, though AXL itself accepts it.
+"""
+
+load("@aspect//starlark_format/buildifier.axl", _BUILDIFIER = "PROFILE")
+load("@aspect//starlark_format/profile.axl", "derive")
+
+PROFILE = derive(
+    _BUILDIFIER,
+    "axl",
+    buildtools = "",
+    file_types = [],
+    layouts = {},
+    rewrites = [(name, ["default"]) for name, types in _BUILDIFIER.rewrites if "default" in types],
+    keep_together = {},
+    compact_calls = {},
+)

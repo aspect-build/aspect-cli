@@ -1,0 +1,27 @@
+"""Naming conventions languages share: identifiers made from paths and import strings, and rule names derived from them as Gazelle derives them."""
+
+def _is_ident_char(c: str) -> bool:
+    return ("A" <= c and c <= "Z") or ("a" <= c and c <= "z") or ("0" <= c and c <= "9") or c == "_"
+
+def _identifier(s: str) -> str:
+    """`s` with every character that cannot be in an identifier replaced by `_`."""
+    return "".join([c if _is_ident_char(c) else "_" for c in s.elems()])
+
+def _rule_name(candidates: list[str], suffix: str, fallback: str = "root") -> str:
+    """Gazelle's proto `RuleName`, for any suffix: for the first of `candidates` with one, its last identifier (after any `;`, `/`, `\\` or `.`, other characters made `_`, outer `_` trimmed) plus `suffix`; else `fallback` plus `suffix`."""
+    for name in candidates:
+        i = name.rfind(";")
+        if i != -1:
+            name = name[i + 1:]
+        i = max(name.rfind("/"), name.rfind("\\"), name.rfind("."))
+        if i != -1:
+            name = name[i + 1:]
+        base = _identifier(name).strip("_")
+        if base != "":
+            return base + suffix
+    return fallback + suffix
+
+naming = namespace(
+    identifier = _identifier,
+    rule_name = _rule_name,
+)

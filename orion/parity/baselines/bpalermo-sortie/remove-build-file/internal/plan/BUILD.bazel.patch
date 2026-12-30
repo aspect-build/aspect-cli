@@ -1,0 +1,10 @@
+--- a/internal/plan/BUILD.bazel
++++ b/internal/plan/BUILD.bazel
+@@ -24,7 +24,6 @@
+ 
+ go_test(
+     name = "plan_test",
+-    size = "small",
+     srcs = [
+         "dns_test.go",
+         "plan_test.go",

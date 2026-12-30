@@ -1,0 +1,49 @@
+--- a/software_bundle/BUILD.bazel
++++ b/software_bundle/BUILD.bazel
+@@ -23,15 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "software_bundle_proto",
+-    srcs = ["software_bundle.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "software_bundle_cc_proto",
+     deps = [":software_bundle_proto"],
+@@ -44,6 +35,18 @@
+     deps = [":software_bundle_cc_proto"],
+ )
+ 
++go_library(
++    name = "software_bundle",
++    embed = [":software_bundle_go_proto"],
++    importpath = "github.com/openconfig/gnoi/software_bundle",
++)
++
++proto_library(
++    name = "software_bundle_proto",
++    srcs = ["software_bundle.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++)
++
+ go_proto_library(
+     name = "software_bundle_go_proto",
+     compilers = [
+@@ -52,11 +55,4 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/software_bundle",
+     proto = ":software_bundle_proto",
+-    deps = ["//types"],
+-)
+-
+-go_library(
+-    name = "software_bundle",
+-    embed = [":software_bundle_go_proto"],
+-    importpath = "github.com/openconfig/gnoi/software_bundle",
+ )

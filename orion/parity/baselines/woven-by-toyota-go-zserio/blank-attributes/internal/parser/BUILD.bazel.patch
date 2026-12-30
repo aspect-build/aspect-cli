@@ -1,0 +1,13 @@
+--- a/internal/parser/BUILD.bazel
++++ b/internal/parser/BUILD.bazel
+@@ -15,9 +15,7 @@
+     ],
+     importpath = "github.com/woven-planet/go-zserio/internal/parser",
+     visibility = ["//:__subpackages__"],
+-    deps = [
+-        "@com_github_antlr_antlr4_runtime_go_antlr_v4//:antlr",
+-    ],
++    deps = ["@com_github_antlr_antlr4_runtime_go_antlr_v4//:antlr"],
+ )
+ 
+ # FIXME @aignas 2022-02-14: Currently the antlr rules does not allow us to do a

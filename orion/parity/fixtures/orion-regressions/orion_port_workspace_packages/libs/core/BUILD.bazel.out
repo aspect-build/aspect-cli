@@ -1,0 +1,7 @@
+load("//tools:workspace.bzl", "workspace_package")
+
+workspace_package(
+    name = "pkg",
+    package_json = "package.json",
+    deps = ["//libs/util:pkg"],
+)

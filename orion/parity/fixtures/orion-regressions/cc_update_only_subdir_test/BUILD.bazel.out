@@ -1,0 +1,16 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# gazelle:generation_mode update_only
+
+cc_library(
+    name = "cc_update_only_subdir_test",
+    srcs = ["sub/lib.cc"],
+    hdrs = ["sub/lib.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "cc_update_only_subdir_test_test",
+    srcs = ["sub/x_test.cc"],
+    deps = [":cc_update_only_subdir_test"],
+)

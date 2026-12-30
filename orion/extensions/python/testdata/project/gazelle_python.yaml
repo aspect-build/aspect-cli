@@ -1,0 +1,7 @@
+manifest:
+  modules_mapping:
+    yaml: PyYAML
+    pyyaml_stubs: types-PyYAML
+  pip_repository:
+    name: pip
+integrity: x

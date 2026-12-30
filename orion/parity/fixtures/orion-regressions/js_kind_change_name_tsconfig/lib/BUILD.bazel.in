@@ -1,0 +1,11 @@
+# A name is a value the merge owns, so the tsconfig a js_library lacks goes.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+TS = "//:tsconfig"
+
+ts_project(
+    name = "lib",
+    srcs = ["index.ts"],
+    tsconfig = TS,
+)

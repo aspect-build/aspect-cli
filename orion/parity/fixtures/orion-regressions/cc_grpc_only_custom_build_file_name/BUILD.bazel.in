@@ -1,0 +1,2 @@
+# gazelle:proto disable
+# gazelle:build_file_name BUILD.gazelle

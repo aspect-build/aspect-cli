@@ -1,0 +1,31 @@
+"""A `data_probe` per directory from nested values `configure` stores in `ctx.data` at the root and in `child`, which descendants inherit."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    """Stores `meta` at the root, and in `child` a copy of its tags with `child` added, leaving the inherited `meta` as it is."""
+    if ctx.rel == "":
+        ctx.data["meta"] = {"tags": ["root"], "count": 1}
+    if ctx.rel == "child":
+        tags = list(ctx.data["meta"]["tags"])
+        tags.append("child")
+        ctx.data["child_tags"] = tags
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add(
+        "data_probe",
+        "probe",
+        attrs = {
+            "count": ctx.data["meta"]["count"],
+            "tags": ctx.data["meta"]["tags"],
+            "extra": ctx.data.get("child_tags") or None,
+        },
+    )
+
+data_inherit = generate.language(
+    name = "data_inherit",
+    api = 0,
+    kinds = [generate.kind(name = "data_probe", loaded_from = "@data-inherit-test//:rules.bzl")],
+    configure = _configure,
+    generate_rules = _generate_rules,
+)

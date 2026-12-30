@@ -1,0 +1,28 @@
+"""A `graphql_ts_codegen` per `*.graphql` schema, providing the generated `<name>.generated` module to js imports."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.graphql:
+        base = src.path.removesuffix(".graphql")
+        ctx.targets.add(
+            "graphql_ts_codegen",
+            base + "_graphql",
+            attrs = {"srcs": [src.path]},
+            provides = [generate.Symbol("js", paths.join(ctx.rel, base + ".generated"))],
+        )
+
+graphql_ts_codegen = generate.language(
+    name = "graphql_ts_codegen",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "graphql_ts_codegen",
+            loaded_from = "@aspect_rules_graphql//graphql:defs.bzl",
+            non_empty = ["srcs"],
+        ),
+    ],
+    sources = {"graphql": generate.match.extensions(".graphql")},
+    generate_rules = _generate_rules,
+)

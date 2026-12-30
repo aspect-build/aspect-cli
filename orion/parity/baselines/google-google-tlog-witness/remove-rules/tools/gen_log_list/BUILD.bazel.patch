@@ -1,0 +1,11 @@
+--- a/tools/gen_log_list/BUILD.bazel
++++ b/tools/gen_log_list/BUILD.bazel
+@@ -25,7 +25,5 @@
+ go_binary(
+     name = "gen_log_list",
+     embed = [":gen_log_list_lib"],
+-    # Only used by the log-list genrules in this repository; not part of the
+-    # public API.
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )

@@ -1,0 +1,2 @@
+load("\xfe.bzl", "b")
+load("\xff.bzl", "a")

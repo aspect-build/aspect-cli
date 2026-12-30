@@ -1,0 +1,24 @@
+filegroup(  # keep
+
+    name = "all_files",
+    testonly   =   True  # note
+,
+    srcs=  # #
+[
+        'repo2é',
+
+f(
+        1),  # keep
+
+
+SOME_LIST  # keep
+,
+        "file4",
+    ]  # #
+,
+    visibility = [
+  # keep
+        """//visibility:public"""]
+    ,  # 
+
+)

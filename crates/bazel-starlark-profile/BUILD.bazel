@@ -1,0 +1,27 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "bazel-starlark-profile",
+    srcs = glob(["src/**/*.rs"]),
+    # The builtin profiles, embedded with include_dir.
+    compile_data = ["//crates/aspect-cli:starlark_format_profiles"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/axl-types",
+        "//crates/bazel-starlark",
+        "@crates//anyhow",
+        "@crates//include_dir",
+        "@crates//starlark",
+    ],
+)
+
+rust_test(
+    name = "bazel-starlark-profile_test",
+    size = "small",
+    compile_data = ["//crates/bazel-starlark:src/profiles_generated.rs"],
+    crate = ":bazel-starlark-profile",
+    deps = [
+        "//crates/starlark-cst",
+        "@crates//tempfile",
+    ],
+)

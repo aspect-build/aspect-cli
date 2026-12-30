@@ -1,0 +1,18 @@
+load("@t//:r.bzl", "foo_test")
+
+foo_test(
+    name = "a_test",
+    srcs = ["//lib:a"],
+)
+
+foo_test(
+    name = "b_test",
+    srcs = ["//lib:b"],
+)
+
+foo_test(
+    name = "r1_test",
+    srcs = ["//lib:r"],
+)
+
+foo_test(name = "x_test")

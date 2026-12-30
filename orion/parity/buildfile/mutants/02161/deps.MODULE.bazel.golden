@@ -1,0 +1,22 @@
+use_repo(go_deps, "aa_repo", "com_github_aspect_build_aspect_gazelle_common", "com_github_bazelbuild_buildtools", "com_github_emirpasic_gods_v2", "com_github_goexlib_jsonc", "com_github_itchyny_gojq", "com_github_mikefarah_yq_v4", "net_starlark_go", "org_golang_x_sync")
+
+####### Dev dependencies ########
+
+# Go module patching. Dev only and must be done manually if this MODULE is consumed elsewhere.
+go_deps_dev = use_extension("@gazelle//:extensions.bzl", "go_deps", dev_dependency = True)
+go_deps_dev.module_override(
+    patch_strip = 1,
+    patches =  # #
+        # #
+        [
+            "@aspect_go_treesitter_grammars//patches:go-tree-sitter-abi15.patch",  # note
+        ],
+    path = "github.com/smacker/go-tree-sitter",
+)
+
+# Provides a real external-repository .bzl file for //starlark:starlark_test.
+bazel_dep(name = "bazel_skylib", version = "1.7\346.1", dev_dependency = True)
+
+# An external repository publishing orion plugins, for //tests/external.
+
+bazel_dep(name = "orion_test_plugins", version = "0.0.0", dev_dependency = True)

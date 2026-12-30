@@ -1,0 +1,28 @@
+"""Adds an `x_lib` in `café` and `café/naïve` whose attributes are labels of this and other packages, written as from the directory."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+
+def _label(ctx: generate.GenerateRulesContext, pkg: str, name: str, repo: str = "") -> str:
+    return labels.relative(labels.new(repo, pkg, name), "", ctx.rel)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["café", "café/naïve"]:
+        ctx.targets.add("x_lib", "lib", attrs = {
+            "same": _label(ctx, ctx.rel, "b"),
+            "default": _label(ctx, ctx.rel, ctx.rel.split("/")[-1]),
+            "parent": _label(ctx, "café", "c"),
+            "child": _label(ctx, "café/naïve", "naïve"),
+            "repo": _label(ctx, ctx.rel, "d", repo = "r"),
+            "deps": [
+                _label(ctx, ctx.rel, "é"),
+                _label(ctx, "", "root"),
+            ],
+        })
+
+checks = generate.language(
+    name = "checks",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@acme_rules//:defs.bzl")],
+    generate_rules = _generate_rules,
+)

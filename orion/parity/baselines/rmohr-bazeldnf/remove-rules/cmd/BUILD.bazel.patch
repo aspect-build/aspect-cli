@@ -1,0 +1,40 @@
+--- a/cmd/BUILD.bazel
++++ b/cmd/BUILD.bazel
+@@ -1,6 +1,17 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ load("//bazeldnf:toolchain.bzl", "bazeldnf_toolchain")
+ 
++bazeldnf_toolchain(
++    name = "host-toolchain",
++    tool = ":cmd",
++)
++
++toolchain(
++    name = "bazeldnf-host-toolchain",
++    toolchain = ":host-toolchain",
++    toolchain_type = "//bazeldnf:toolchain_type",
++)
++
+ go_library(
+     name = "cmd_lib",
+     srcs = [
+@@ -49,19 +60,7 @@
+ go_binary(
+     name = "cmd",
+     embed = [":cmd_lib"],
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-bazeldnf_toolchain(
+-    name = "host-toolchain",
+-    tool = ":cmd",
+-)
+-
+-toolchain(
+-    name = "bazeldnf-host-toolchain",
+-    toolchain = ":host-toolchain",
+-    toolchain_type = "//bazeldnf:toolchain_type",
+ )
+ 
+ go_test(

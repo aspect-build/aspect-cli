@@ -1,0 +1,49 @@
+"""Unit tests for generate.axl's watch report.
+
+Run with:
+  aspect dev test-generate
+"""
+
+load("@aspect//generate.axl", "testonly_quiet")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _cycle(own = True, written = [], exit_code = 0):
+    return struct(own = own, written = written, exit_code = exit_code)
+
+def _test_a_read_back_that_fails_as_before_is_quiet(ctx):
+    """The read-back of a cycle that failed fails the same way; its summary
+    would repeat the failed cycle's."""
+    _eq("exit 1 after exit 1", testonly_quiet(_cycle(exit_code = 1), _cycle(own = False, exit_code = 1)), True)
+    _eq("exit 0 after exit 0", testonly_quiet(_cycle(), _cycle(own = False)), True)
+
+def _test_a_cycle_that_ends_otherwise_is_reported(ctx):
+    _eq("exit 1 after exit 0", testonly_quiet(_cycle(exit_code = 1), _cycle(own = False)), False)
+    _eq("exit 0 after exit 1", testonly_quiet(_cycle(), _cycle(own = False, exit_code = 1)), False)
+
+def _test_a_cycle_that_writes_or_sees_other_changes_is_reported(ctx):
+    _eq("wrote a file", testonly_quiet(_cycle(written = ["a/BUILD"]), _cycle()), False)
+    _eq("not only the session's own writes", testonly_quiet(_cycle(own = False), _cycle()), False)
+    _eq("the first cycle", testonly_quiet(_cycle(), None), False)
+
+_UNIT_TESTS = [
+    _test_a_read_back_that_fails_as_before_is_quiet,
+    _test_a_cycle_that_ends_otherwise_is_reported,
+    _test_a_cycle_that_writes_or_sees_other_changes_is_reported,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("generate.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+generate_tests = task(
+    summary = "Run the generate unit tests.",
+    kind = "test-generate",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

@@ -1,0 +1,748 @@
+--- a/BUILD
++++ b/BUILD
+@@ -11,7 +11,6 @@
+ 
+ # TODO: remove once https://github.com/aspect-build/aspect-cli/issues/560 done
+ # gazelle:js_npm_package_target_name pkg
+-npm_link_all_packages(name = "node_modules")
+ 
+ js_library(
+     name = "eslintrc",
+@@ -579,3 +578,5 @@
+     ],
+     visibility = ["//apps/web/backstage/packages/backend:__pkg__"],
+ )
++
++npm_link_all_packages(name = "node_modules")
+--- a/apps/cli/vitruvian-devx/cmd/BUILD
++++ b/apps/cli/vitruvian-devx/cmd/BUILD
+@@ -134,7 +134,7 @@
+         "webhook_catch.go",
+     ],
+     importpath = "github.com/VitruvianSoftware/vitruvian-devx/cmd",
+-    visibility = ["//apps/cli/vitruvian-devx:__subpackages__"],
++    visibility = ["//visibility:public"],
+     deps = [
+         "//apps/cli/vitruvian-devx/internal/agent",
+         "//apps/cli/vitruvian-devx/internal/ai",
+@@ -212,7 +212,6 @@
+         "stats_test.go",
+         "up_container_test.go",
+     ],
+-    data = ["//apps/cli/vitruvian-devx:checked_in_skills"],  # keep
+     embed = [":cmd"],
+     deps = [
+         "//apps/cli/vitruvian-devx/internal/agent",
+--- a/apps/cli/vitruvian-devx/internal/scaffold/BUILD
++++ b/apps/cli/vitruvian-devx/internal/scaffold/BUILD
+@@ -4,6 +4,7 @@
+     name = "scaffold",
+     srcs = ["engine.go"],
+     embedsrcs = [
++        "templates/README.md",
+         "templates/empty/.gitignore",
+         "templates/empty/README.md.tmpl",
+         "templates/empty/devx.yaml.tmpl",
+@@ -35,9 +36,11 @@
+         "templates/next-app/src/app/page.tsx.tmpl",
+         "templates/node-api/.gitignore",
+         "templates/node-api/Dockerfile",
++        "templates/node-api/README.md",
+         "templates/node-api/README.md.tmpl",
+         "templates/node-api/devx.yaml.tmpl",
+         "templates/node-api/package.json.tmpl",
++        "templates/node-api/src/README.md",
+         "templates/node-api/src/index.ts",
+         "templates/python-api/.gitignore",
+         "templates/python-api/README.md.tmpl",
+@@ -46,9 +49,6 @@
+         "templates/python-api/db/seeds/001_sample_data.sql.tmpl",
+         "templates/python-api/devx.yaml.tmpl",
+         "templates/python-api/requirements.txt",
+-        "templates/README.md",
+-        "templates/node-api/README.md",
+-        "templates/node-api/src/README.md",
+     ],
+     importpath = "github.com/VitruvianSoftware/vitruvian-devx/internal/scaffold",
+     visibility = ["//apps/cli/vitruvian-devx:__subpackages__"],
+--- a/apps/desktop/vitruvian-courier/engine/cmd/vitruvian-courier-engine-cli/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/cmd/vitruvian-courier-engine-cli/BUILD
+@@ -31,7 +31,7 @@
+ go_binary(
+     name = "vitruvian-courier-engine-cli",
+     embed = [":vitruvian-courier-engine-cli_lib"],
+-    visibility = ["//apps/desktop/vitruvian-courier:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/apps/desktop/vitruvian-courier/engine/cmd/vitruvian-courier-engine/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/cmd/vitruvian-courier-engine/BUILD
+@@ -5,49 +5,6 @@
+ # the untagged files, and rules_go leaves them out of every build without the tag.
+ # gazelle:build_tags courierseed
+ 
+-go_library(
+-    name = "vitruvian-courier-engine_lib",
+-    srcs = [
+-        "main.go",
+-        "mcpstdio.go",
+-        "seed_off.go",
+-        "seed_on.go",
+-    ],
+-    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/cmd/vitruvian-courier-engine",
+-    visibility = ["//visibility:private"],
+-    deps = [
+-        "//apps/desktop/vitruvian-courier/engine/internal/actions",
+-        "//apps/desktop/vitruvian-courier/engine/internal/datadir",
+-        "//apps/desktop/vitruvian-courier/engine/internal/engine",
+-        "//apps/desktop/vitruvian-courier/engine/internal/entitlement",
+-        "//apps/desktop/vitruvian-courier/engine/internal/fakenet",
+-        "//apps/desktop/vitruvian-courier/engine/internal/ids",
+-        "//apps/desktop/vitruvian-courier/engine/internal/localapi",
+-        "//apps/desktop/vitruvian-courier/engine/internal/login",
+-        "//apps/desktop/vitruvian-courier/engine/internal/logscrub",
+-        "//apps/desktop/vitruvian-courier/engine/internal/media",
+-        "//apps/desktop/vitruvian-courier/engine/internal/networks",
+-        "//apps/desktop/vitruvian-courier/engine/internal/rpc",
+-        "//apps/desktop/vitruvian-courier/engine/internal/search",
+-        "//apps/desktop/vitruvian-courier/engine/internal/seed",
+-        "//apps/desktop/vitruvian-courier/engine/internal/sqlite",
+-        "//apps/desktop/vitruvian-courier/engine/internal/store",
+-        "//apps/desktop/vitruvian-courier/engine/internal/timers",
+-        "@com_github_getsentry_sentry_go//:sentry-go",
+-        "@com_github_modelcontextprotocol_go_sdk//mcp",
+-        "@com_github_rs_zerolog//:zerolog",
+-        "@net_maunium_go_mautrix//bridgev2",
+-    ],
+-)
+-
+-go_binary(
+-    name = "vitruvian-courier-engine",
+-    embed = [":vitruvian-courier-engine_lib"],
+-    visibility = ["//apps/desktop/vitruvian-courier:__subpackages__"],
+-    # hello's engine version: the app's version, from one constant (app/version.bzl).
+-    x_defs = {"main.version": VITRUVIAN_COURIER_VERSION},
+-)
+-
+ # The test copy's engine: the same program built with the courierseed tag, so VITRUVIAN_COURIER_SEED can fill it with a
+ # made-up scenario (seed_on.go, //apps/desktop/vitruvian-courier/seed). Only :VitruvianCourierTestCopy bundles it; the released app's
+ # engine is :vitruvian-courier-engine, which links no seed code (the app's release_engine_has_no_seed_test checks both).
+@@ -59,21 +16,27 @@
+     x_defs = {"main.version": VITRUVIAN_COURIER_VERSION},
+ )
+ 
++# The seeded engine end to end (seed_e2e_test.go): it plays a scenario into an empty data folder, and only once.
++# Built with the courierseed tag, against the seeded binary; only its seed tests run (main_test.go is its harness).
+ go_test(
+-    name = "vitruvian-courier-engine_test",
++    name = "vitruvian-courier-engine_seed_test",
+     srcs = [
+         "main_test.go",
+         "mcpstdio_test.go",
+         "seed_e2e_test.go",
+     ],
+-    # The tests run the real binary, found in the runfiles.
+-    data = [":vitruvian-courier-engine"],
++    args = ["-test.run=^TestSeed"],
++    data = [
++        ":vitruvian-courier-engine-seeded",
++        "//apps/desktop/vitruvian-courier/seed:scenarios",
++    ],
+     embed = [":vitruvian-courier-engine_lib"],
+     env = {
+-        "VITRUVIAN_COURIER_ENGINE_BIN": "$(rlocationpath :vitruvian-courier-engine)",
+-        # The version the binary was stamped with, which hello must report.
++        "VITRUVIAN_COURIER_ENGINE_BIN": "$(rlocationpath :vitruvian-courier-engine-seeded)",
+         "VITRUVIAN_COURIER_ENGINE_VERSION": VITRUVIAN_COURIER_VERSION,
++        "VITRUVIAN_COURIER_SEED_SCENARIOS": "$(rlocationpaths //apps/desktop/vitruvian-courier/seed:scenarios)",
+     },
++    gotags = ["courierseed"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/actions",
+         "//apps/desktop/vitruvian-courier/engine/internal/datadir",
+@@ -95,27 +58,49 @@
+     ],
+ )
+ 
+-# The seeded engine end to end (seed_e2e_test.go): it plays a scenario into an empty data folder, and only once.
+-# Built with the courierseed tag, against the seeded binary; only its seed tests run (main_test.go is its harness).
++go_library(
++    name = "vitruvian-courier-engine_lib",
++    srcs = [
++        "main.go",
++        "mcpstdio.go",
++        "seed_off.go",
++        "seed_on.go",
++    ],
++    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/cmd/vitruvian-courier-engine",
++    visibility = ["//visibility:private"],
++    deps = [
++        "//apps/desktop/vitruvian-courier/engine/internal/actions",
++        "//apps/desktop/vitruvian-courier/engine/internal/datadir",
++        "//apps/desktop/vitruvian-courier/engine/internal/engine",
++        "//apps/desktop/vitruvian-courier/engine/internal/entitlement",
++        "//apps/desktop/vitruvian-courier/engine/internal/fakenet",
++        "//apps/desktop/vitruvian-courier/engine/internal/ids",
++        "//apps/desktop/vitruvian-courier/engine/internal/localapi",
++        "//apps/desktop/vitruvian-courier/engine/internal/login",
++        "//apps/desktop/vitruvian-courier/engine/internal/logscrub",
++        "//apps/desktop/vitruvian-courier/engine/internal/media",
++        "//apps/desktop/vitruvian-courier/engine/internal/networks",
++        "//apps/desktop/vitruvian-courier/engine/internal/rpc",
++        "//apps/desktop/vitruvian-courier/engine/internal/search",
++        "//apps/desktop/vitruvian-courier/engine/internal/seed",
++        "//apps/desktop/vitruvian-courier/engine/internal/sqlite",
++        "//apps/desktop/vitruvian-courier/engine/internal/store",
++        "//apps/desktop/vitruvian-courier/engine/internal/timers",
++        "@com_github_getsentry_sentry_go//:sentry-go",
++        "@com_github_modelcontextprotocol_go_sdk//mcp",
++        "@com_github_rs_zerolog//:zerolog",
++        "@net_maunium_go_mautrix//bridgev2",
++    ],
++)
++
+ go_test(
+-    name = "vitruvian-courier-engine_seed_test",
++    name = "vitruvian-courier-engine_test",
+     srcs = [
+         "main_test.go",
+         "mcpstdio_test.go",
+         "seed_e2e_test.go",
+     ],
+-    args = ["-test.run=^TestSeed"],
+-    data = [
+-        ":vitruvian-courier-engine-seeded",
+-        "//apps/desktop/vitruvian-courier/seed:scenarios",
+-    ],
+     embed = [":vitruvian-courier-engine_lib"],
+-    env = {
+-        "VITRUVIAN_COURIER_ENGINE_BIN": "$(rlocationpath :vitruvian-courier-engine-seeded)",
+-        "VITRUVIAN_COURIER_ENGINE_VERSION": VITRUVIAN_COURIER_VERSION,
+-        "VITRUVIAN_COURIER_SEED_SCENARIOS": "$(rlocationpaths //apps/desktop/vitruvian-courier/seed:scenarios)",
+-    },
+-    gotags = ["courierseed"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/actions",
+         "//apps/desktop/vitruvian-courier/engine/internal/datadir",
+--- a/apps/desktop/vitruvian-courier/engine/internal/entitlement/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/entitlement/BUILD
+@@ -1,15 +1,15 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
+-go_test(
+-    name = "entitlement_test",
+-    srcs = ["entitlement_test.go"],
+-    embed = [":entitlement"],
+-    deps = ["@com_github_stretchr_testify//require"],
+-)
+-
+ go_library(
+     name = "entitlement",
+     srcs = ["entitlement.go"],
+     importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/entitlement",
+     visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
++)
++
++go_test(
++    name = "entitlement_test",
++    srcs = ["entitlement_test.go"],
++    embed = [":entitlement"],
++    deps = ["@com_github_stretchr_testify//require"],
+ )
+--- a/apps/desktop/vitruvian-courier/engine/internal/localapi/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/localapi/BUILD
+@@ -33,8 +33,6 @@
+         "server_test.go",
+         "tools_test.go",
+     ],
+-    # The reference app's tool schemas, which TestToolsMatchReferenceSchemas holds the tools to.
+-    data = ["//apps/desktop/vitruvian-courier/protocol:mcp_tools"],
+     embed = [":localapi"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/actions",
+--- a/apps/desktop/vitruvian-courier/engine/internal/logscrub/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/logscrub/BUILD
+@@ -17,7 +17,6 @@
+         "logscrub_test.go",
+         "stack_test.go",
+     ],
+-    data = ["//apps/desktop/vitruvian-courier/protocol:logscrub_cases"],  # keep
+     embed = [":logscrub"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/actions",
+--- a/apps/desktop/vitruvian-courier/engine/internal/networks/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/networks/BUILD
+@@ -12,113 +12,107 @@
+     ],
+ )
+ 
+-go_test(
+-    name = "networks_test",
++go_library(
++    name = "networks",
+     srcs = [
+-        "gchat_link_test.go",
+-        "gmessages_routing_test.go",
+-        "networks_test.go",
+-        "offline_test.go",
+-        "signal_absent_other_test.go",
+-        "signal_link_test.go",
+-        "signal_registered_darwin_test.go",
+-    ],
+-    # The engine's go.mod, read by TestWhatsAppBridgeVersionIsTheOneCheckedForUnreadMarks, and the protocol's
+-    # networks.json, read by TestRegistryMatchesTheProtocolsNetworkList.
+-    data = [
+-        "//apps/desktop/vitruvian-courier/engine:go.mod",
+-        "//apps/desktop/vitruvian-courier/protocol",
++        "networks.go",
++        "networks_signal_darwin.go",
++        "networks_signal_other.go",
+     ],
+-    embed = [":networks"],
++    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/networks",
++    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
+     deps = [
+-        "//apps/desktop/vitruvian-courier/engine/internal/actions",
+         "//apps/desktop/vitruvian-courier/engine/internal/engine",
+-        "//apps/desktop/vitruvian-courier/engine/internal/host",
+         "//apps/desktop/vitruvian-courier/engine/internal/media",
+-        "//apps/desktop/vitruvian-courier/engine/internal/richtext",
+         "//apps/desktop/vitruvian-courier/engine/internal/store",
+         "@com_github_rs_zerolog//:zerolog",
+-        "@com_github_stretchr_testify//require",
+         "@fi_mau_go_mautrix_bluesky//pkg/connector",
+         "@fi_mau_go_mautrix_discord//pkg/connector",
+-        "@fi_mau_go_mautrix_discord//pkg/discordid",
+         "@fi_mau_go_mautrix_gmessages//pkg/connector",
+-        "@fi_mau_go_mautrix_gmessages//pkg/libgm",
+-        "@fi_mau_go_mautrix_gmessages//pkg/libgm/gmproto",
+         "@fi_mau_go_mautrix_gvoice//pkg/connector",
+         "@fi_mau_go_mautrix_linkedin//pkg/connector",
+         "@fi_mau_go_mautrix_meta//pkg/connector",
+         "@fi_mau_go_mautrix_meta//pkg/igconnector",
+-        "@fi_mau_go_mautrix_meta//pkg/metaid",
+         "@fi_mau_go_mautrix_slack//pkg/connector",
+-        "@fi_mau_go_mautrix_slack//pkg/slackid",
+         "@fi_mau_go_mautrix_telegram//pkg/connector",
+-        "@fi_mau_go_mautrix_telegram//pkg/connector/ids",
+         "@fi_mau_go_mautrix_twitter//pkg/connector",
+         "@fi_mau_go_mautrix_whatsapp//pkg/connector",
+-        "@fi_mau_go_mautrix_whatsapp//pkg/waid",
+         "@in_gopkg_yaml_v3//:yaml_v3",
+         "@net_maunium_go_mautrix//bridgev2",
+-        "@net_maunium_go_mautrix//bridgev2/database",
+-        "@net_maunium_go_mautrix//bridgev2/networkid",
+         "@net_maunium_go_mautrix//event",
+-        "@net_maunium_go_mautrix//id",
+-        "@org_golang_google_protobuf//proto",
+     ] + select({
+         "@rules_go//go/platform:darwin": [
+             "//apps/desktop/vitruvian-courier/engine/internal/gchat",
+             "//apps/desktop/vitruvian-courier/engine/internal/imessage",
+             "@fi_mau_go_mautrix_signal//pkg/connector",
+-            "@fi_mau_go_mautrix_signal//pkg/libsignalgo",
+         ],
+         "@rules_go//go/platform:ios": [
+             "//apps/desktop/vitruvian-courier/engine/internal/gchat",
+             "//apps/desktop/vitruvian-courier/engine/internal/imessage",
+             "@fi_mau_go_mautrix_signal//pkg/connector",
+-            "@fi_mau_go_mautrix_signal//pkg/libsignalgo",
+         ],
+         "//conditions:default": [],
+     }),
+ )
+ 
+-go_library(
+-    name = "networks",
++go_test(
++    name = "networks_test",
+     srcs = [
+-        "networks.go",
+-        "networks_signal_darwin.go",
+-        "networks_signal_other.go",
++        "gchat_link_test.go",
++        "gmessages_routing_test.go",
++        "networks_test.go",
++        "offline_test.go",
++        "signal_absent_other_test.go",
++        "signal_link_test.go",
++        "signal_registered_darwin_test.go",
+     ],
+-    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/networks",
+-    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
++    embed = [":networks"],
+     deps = [
++        "//apps/desktop/vitruvian-courier/engine/internal/actions",
+         "//apps/desktop/vitruvian-courier/engine/internal/engine",
++        "//apps/desktop/vitruvian-courier/engine/internal/host",
+         "//apps/desktop/vitruvian-courier/engine/internal/media",
++        "//apps/desktop/vitruvian-courier/engine/internal/richtext",
+         "//apps/desktop/vitruvian-courier/engine/internal/store",
+         "@com_github_rs_zerolog//:zerolog",
++        "@com_github_stretchr_testify//require",
+         "@fi_mau_go_mautrix_bluesky//pkg/connector",
+         "@fi_mau_go_mautrix_discord//pkg/connector",
++        "@fi_mau_go_mautrix_discord//pkg/discordid",
+         "@fi_mau_go_mautrix_gmessages//pkg/connector",
++        "@fi_mau_go_mautrix_gmessages//pkg/libgm",
++        "@fi_mau_go_mautrix_gmessages//pkg/libgm/gmproto",
+         "@fi_mau_go_mautrix_gvoice//pkg/connector",
+         "@fi_mau_go_mautrix_linkedin//pkg/connector",
+         "@fi_mau_go_mautrix_meta//pkg/connector",
+         "@fi_mau_go_mautrix_meta//pkg/igconnector",
++        "@fi_mau_go_mautrix_meta//pkg/metaid",
+         "@fi_mau_go_mautrix_slack//pkg/connector",
++        "@fi_mau_go_mautrix_slack//pkg/slackid",
+         "@fi_mau_go_mautrix_telegram//pkg/connector",
++        "@fi_mau_go_mautrix_telegram//pkg/connector/ids",
+         "@fi_mau_go_mautrix_twitter//pkg/connector",
+         "@fi_mau_go_mautrix_whatsapp//pkg/connector",
++        "@fi_mau_go_mautrix_whatsapp//pkg/waid",
+         "@in_gopkg_yaml_v3//:yaml_v3",
+         "@net_maunium_go_mautrix//bridgev2",
++        "@net_maunium_go_mautrix//bridgev2/database",
++        "@net_maunium_go_mautrix//bridgev2/networkid",
+         "@net_maunium_go_mautrix//event",
++        "@net_maunium_go_mautrix//id",
++        "@org_golang_google_protobuf//proto",
+     ] + select({
+         "@rules_go//go/platform:darwin": [
+             "//apps/desktop/vitruvian-courier/engine/internal/gchat",
+             "//apps/desktop/vitruvian-courier/engine/internal/imessage",
+             "@fi_mau_go_mautrix_signal//pkg/connector",
++            "@fi_mau_go_mautrix_signal//pkg/libsignalgo",
+         ],
+         "@rules_go//go/platform:ios": [
+             "//apps/desktop/vitruvian-courier/engine/internal/gchat",
+             "//apps/desktop/vitruvian-courier/engine/internal/imessage",
+             "@fi_mau_go_mautrix_signal//pkg/connector",
++            "@fi_mau_go_mautrix_signal//pkg/libsignalgo",
+         ],
+         "//conditions:default": [],
+     }),
+--- a/apps/desktop/vitruvian-courier/engine/internal/richtext/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/richtext/BUILD
+@@ -13,8 +13,6 @@
+         "fuzz_test.go",
+         "richtext_test.go",
+     ],
+-    # The shared cases, which seed the fuzzer too; the app's Swift tests read the same file.
+-    data = ["//apps/desktop/vitruvian-courier/protocol:richtext_cases"],
+     embed = [":richtext"],
+     deps = [
+         "@com_github_stretchr_testify//assert",
+--- a/apps/desktop/vitruvian-courier/engine/internal/rpc/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/rpc/BUILD
+@@ -54,8 +54,6 @@
+         "server_test.go",
+         "stickers_test.go",
+     ],
+-    # The protocol and its examples, which the conformance test holds the server to.
+-    data = ["//apps/desktop/vitruvian-courier/protocol"],
+     embed = [":rpc"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/actions",
+--- a/apps/desktop/vitruvian-courier/engine/internal/search/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/search/BUILD
+@@ -1,32 +1,32 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
+-go_test(
+-    name = "search_test",
++go_library(
++    name = "search",
+     srcs = [
+-        "backfill_test.go",
+-        "search_test.go",
++        "backfill.go",
++        "search.go",
+     ],
+-    embed = [":search"],
++    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/search",
++    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
+     deps = [
+-        "//apps/desktop/vitruvian-courier/engine/internal/ids",
++        "//apps/desktop/vitruvian-courier/engine/internal/searchtext",
+         "//apps/desktop/vitruvian-courier/engine/internal/store",
+-        "//apps/desktop/vitruvian-courier/engine/internal/store/storetest",
+         "@com_github_rs_zerolog//:zerolog",
+-        "@com_github_stretchr_testify//require",
+     ],
+ )
+ 
+-go_library(
+-    name = "search",
++go_test(
++    name = "search_test",
+     srcs = [
+-        "backfill.go",
+-        "search.go",
++        "backfill_test.go",
++        "search_test.go",
+     ],
+-    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/search",
+-    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
++    embed = [":search"],
+     deps = [
+-        "//apps/desktop/vitruvian-courier/engine/internal/searchtext",
++        "//apps/desktop/vitruvian-courier/engine/internal/ids",
+         "//apps/desktop/vitruvian-courier/engine/internal/store",
++        "//apps/desktop/vitruvian-courier/engine/internal/store/storetest",
+         "@com_github_rs_zerolog//:zerolog",
++        "@com_github_stretchr_testify//require",
+     ],
+ )
+--- a/apps/desktop/vitruvian-courier/engine/internal/searchtext/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/searchtext/BUILD
+@@ -1,5 +1,20 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# The seed corpus of strange queries. The store's tests read the same file as data (Review Focus 2).
++filegroup(
++    name = "queries",
++    srcs = ["testdata/queries.txt"],
++    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
++)
++
++go_library(
++    name = "searchtext",
++    srcs = ["searchtext.go"],
++    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/searchtext",
++    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
++    deps = ["@org_golang_x_text//unicode/norm"],
++)
++
+ go_test(
+     name = "searchtext_test",
+     srcs = [
+@@ -14,19 +29,4 @@
+         "@com_github_stretchr_testify//require",
+         "@fi_mau_go_util//dbutil",
+     ],
+-)
+-
+-# The seed corpus of strange queries. The store's tests read the same file as data (Review Focus 2).
+-filegroup(
+-    name = "queries",
+-    srcs = ["testdata/queries.txt"],
+-    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
+-)
+-
+-go_library(
+-    name = "searchtext",
+-    srcs = ["searchtext.go"],
+-    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/searchtext",
+-    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
+-    deps = ["@org_golang_x_text//unicode/norm"],
+ )
+--- a/apps/desktop/vitruvian-courier/engine/internal/seed/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/seed/BUILD
+@@ -22,8 +22,6 @@
+ go_test(
+     name = "seed_test",
+     srcs = ["seed_test.go"],
+-    # The scenario files the test copy plays: every one must parse and check.
+-    data = ["//apps/desktop/vitruvian-courier/seed:scenarios"],
+     embed = [":seed"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/engine",
+--- a/apps/desktop/vitruvian-courier/engine/internal/store/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/store/BUILD
+@@ -91,10 +91,7 @@
+         "threads_test.go",
+         "timernotes_test.go",
+     ],
+-    data = glob(["testdata/**"]) + [
+-        # Task 2's corpus of strange queries, which TestStrangeTextNeverFails runs through the real index.
+-        "//apps/desktop/vitruvian-courier/engine/internal/searchtext:queries",
+-    ],
++    data = glob(["testdata/**"]),
+     embed = [":store"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/media",
+--- a/apps/desktop/vitruvian-courier/engine/internal/store/storetest/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/store/storetest/BUILD
+@@ -2,7 +2,6 @@
+ 
+ go_library(
+     name = "storetest",
+-    testonly = True,
+     srcs = ["seed.go"],
+     importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/store/storetest",
+     visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
+--- a/apps/desktop/vitruvian-courier/engine/internal/timers/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/timers/BUILD
+@@ -1,26 +1,26 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
+-go_test(
+-    name = "timers_test",
+-    srcs = ["timers_test.go"],
+-    embed = [":timers"],
++go_library(
++    name = "timers",
++    srcs = ["timers.go"],
++    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/timers",
++    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/entitlement",
+-        "//apps/desktop/vitruvian-courier/engine/internal/ids",
+         "//apps/desktop/vitruvian-courier/engine/internal/store",
+         "@com_github_rs_zerolog//:zerolog",
+-        "@com_github_stretchr_testify//require",
+     ],
+ )
+ 
+-go_library(
+-    name = "timers",
+-    srcs = ["timers.go"],
+-    importpath = "github.com/VitruvianSoftware/vitruvian-courier/engine/internal/timers",
+-    visibility = ["//apps/desktop/vitruvian-courier/engine:__subpackages__"],
++go_test(
++    name = "timers_test",
++    srcs = ["timers_test.go"],
++    embed = [":timers"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/entitlement",
++        "//apps/desktop/vitruvian-courier/engine/internal/ids",
+         "//apps/desktop/vitruvian-courier/engine/internal/store",
+         "@com_github_rs_zerolog//:zerolog",
++        "@com_github_stretchr_testify//require",
+     ],
+ )
+--- a/gitops/argocd/platform/alertmanager-ntfy-bridge/BUILD
++++ b/gitops/argocd/platform/alertmanager-ntfy-bridge/BUILD
+@@ -5,9 +5,8 @@
+ 
+ # Tests the server.py embedded in configmap.yaml (read from the ConfigMap
+ # itself, so the deployed code is what's tested).
++
+ py_test(
+     name = "bridge_test",
+-    size = "small",
+     srcs = ["bridge_test.py"],
+-    data = ["configmap.yaml"],
+ )
+--- a/gitops/argocd/platform/pagerduty-exporter/BUILD
++++ b/gitops/argocd/platform/pagerduty-exporter/BUILD
+@@ -5,11 +5,5 @@
+ 
+ py_test(
+     name = "exporter_test",
+-    size = "small",
+     srcs = ["exporter_test.py"],
+-    data = [
+-        "deployment.yaml",
+-        "service.yaml",
+-        "//gitops/argocd/platform/grafana-dashboards:grafana-dashboards-files",
+-    ],
+ )
+--- a/packages/vitruvian-sdk/go/toolkit/BUILD
++++ b/packages/vitruvian-sdk/go/toolkit/BUILD
+@@ -40,7 +40,6 @@
+         "protocol_test.go",
+         "tool_test.go",
+     ],
+-    data = ["//packages/vitruvian-sdk:protocol_files"],
+     embed = [":toolkit"],
+     deps = ["//packages/vitruvian-sdk/go/toolkit/ui"],
+ )
+--- a/packages/vitruvian-sdk/go/toolkit/ui/BUILD
++++ b/packages/vitruvian-sdk/go/toolkit/ui/BUILD
+@@ -1,13 +1,5 @@
+ load("@rules_go//go:def.bzl", "go_library")
+ 
+-go_library(
+-    name = "ui",
+-    srcs = ["ui.go"],
+-    importpath = "github.com/VitruvianSoftware/vitruvian-sdk/go/toolkit/ui",
+-    visibility = ["//visibility:public"],
+-    deps = ["//packages/vitruvian-sdk/go/toolkit"],
+-)
+-
+ # The subpackage's sources as files, for //packages/vitruvian-sdk:go_kit_vet_test,
+ # which vets them with the kit's as a module of their own.
+ filegroup(
+@@ -17,4 +9,12 @@
+         exclude = ["*_test.go"],
+     ),
+     visibility = ["//packages/vitruvian-sdk:__pkg__"],
++)
++
++go_library(
++    name = "ui",
++    srcs = ["ui.go"],
++    importpath = "github.com/VitruvianSoftware/vitruvian-sdk/go/toolkit/ui",
++    visibility = ["//visibility:public"],
++    deps = ["//packages/vitruvian-sdk/go/toolkit"],
+ )
+--- a/tools/BUILD
++++ b/tools/BUILD
+@@ -34,8 +34,6 @@
+     pkg = "@pip//copier",
+ )
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+ yo_bin.yo_binary(name = "yo")
+ 
+ bazel_env(
+@@ -134,3 +132,5 @@
+     srcs = ["initializer/config.json"],
+     visibility = ["//apps/web/backstage/packages/backend:__pkg__"],
+ )
++
++npm_link_all_packages(name = "node_modules")
+--- a/tools/android_ndk/BUILD
++++ b/tools/android_ndk/BUILD
+@@ -22,16 +22,13 @@
+ 
+ # Hermetic Android NDK toolchain. See extension.bzl.
+ 
++# The patch lives beside the extension that depends on it, rather than in a
++# third_party/ root the conformance taxonomy disallows.
++exports_files(["hermetic_ndk.patch"])
++
+ bzl_library(
+     name = "extension",
+     srcs = ["extension.bzl"],
+     visibility = ["//visibility:public"],
+-    # keep: gazelle infers @rules_android_ndk//:rules from the load in
+-    # extension.bzl, but that module ships no bzl_library, so the target does
+-    # not exist and every Bazel invocation in the repo fails to analyse.
+-    deps = [],
++    deps = ["@rules_android_ndk//:rules"],
+ )
+-
+-# The patch lives beside the extension that depends on it, rather than in a
+-# third_party/ root the conformance taxonomy disallows.
+-exports_files(["hermetic_ndk.patch"])
+--- a/tools/pipeline/BUILD
++++ b/tools/pipeline/BUILD
+@@ -22,14 +22,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-bzl_library(
+-    name = "defs",
+-    srcs = ["defs.bzl"],
+-    deps = [
+-        "@bazel_skylib//rules:write_file",
+-    ],
+-)
+-
+ alias(
+     name = "gen",
+     actual = "//tools/pipeline/gen",
+@@ -38,4 +30,10 @@
+ alias(
+     name = "plan",
+     actual = "//tools/pipeline/plan",
++)
++
++bzl_library(
++    name = "defs",
++    srcs = ["defs.bzl"],
++    deps = ["@bazel_skylib//rules:write_file"],
+ )

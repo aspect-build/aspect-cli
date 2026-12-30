@@ -1,0 +1,15 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# index.ts was removed, so this ts_project, whose kind is mapped on through
+# a chain of map_kind directives, becomes a js_library and loses its
+# assets and tsconfig attributes.
+
+load("//:my.bzl", "my_ts")
+
+js_library(
+    name = "lib",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],
+)

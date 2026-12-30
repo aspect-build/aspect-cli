@@ -1,0 +1,6 @@
+load("//:extra.bzl", "go_proto_library")
+
+proto_library(
+    name = "kept",
+    srcs = ["l.proto"],
+)

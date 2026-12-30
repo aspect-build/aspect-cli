@@ -1,0 +1,10 @@
+load("@rules_buf//buf:defs.bzl", "buf_breaking_test")
+
+# gazelle:proto_strip_import_prefix /api
+
+buf_breaking_test(
+    name = "buf_breaking",
+    against = "//:image.bin",
+    config = "//api:buf.yaml",
+    targets = ["//api/v1:api_v1_proto"],
+)

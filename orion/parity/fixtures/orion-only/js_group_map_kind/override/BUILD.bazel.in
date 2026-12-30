@@ -1,0 +1,17 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+# vitest from here down: the existing jest_test takes the new kind.
+# aspect:map_kind ts_project:{dirname}_tests vitest_test //tools:vitest.bzl
+
+ts_project(
+    name = "override",
+    srcs = ["lib.ts"],
+)
+
+jest_test(
+    name = "override_tests",
+    testonly = True,
+    srcs = ["lib.spec.ts"],
+    deps = [":override"],
+)

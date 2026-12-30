@@ -1,0 +1,5 @@
+genrule(
+    name = "g",
+    outs = ["g.svg"],
+    cmd = "echo > $@",
+)

@@ -1,0 +1,728 @@
+--- a/bgp/BUILD.bazel
++++ b/bgp/BUILD.bazel
+@@ -23,15 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "bgp_proto",
+-    srcs = ["bgp.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "bgp_cc_proto",
+     deps = [":bgp_proto"],
+@@ -42,6 +33,13 @@
+     srcs = [":bgp_proto"],
+     grpc_only = True,
+     deps = [":bgp_cc_proto"],
++)
++
++proto_library(
++    name = "bgp_proto",
++    srcs = ["bgp.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/bootconfig/BUILD.bazel
++++ b/bootconfig/BUILD.bazel
+@@ -23,6 +23,18 @@
+     licenses = ["notice"],
+ )
+ 
++cc_proto_library(
++    name = "bootconfig_cc_proto",
++    deps = [":bootconfig_proto"],
++)
++
++cc_grpc_library(
++    name = "bootconfig_cc_grpc_proto",
++    srcs = [":bootconfig_proto"],
++    grpc_only = True,
++    deps = [":bootconfig_cc_proto"],
++)
++
+ proto_library(
+     name = "bootconfig_proto",
+     srcs = ["bootconfig.proto"],
+@@ -34,18 +46,6 @@
+         "@openconfig_gnsi//certz:certz_proto",
+         "@openconfig_gnsi//pathz:pathz_proto",
+     ],
+-)
+-
+-cc_proto_library(
+-    name = "bootconfig_cc_proto",
+-    deps = [":bootconfig_proto"],
+-)
+-
+-cc_grpc_library(
+-    name = "bootconfig_cc_grpc_proto",
+-    srcs = [":bootconfig_proto"],
+-    grpc_only = True,
+-    deps = [":bootconfig_cc_proto"],
+ )
+ 
+ go_proto_library(
+--- a/cert/BUILD.bazel
++++ b/cert/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "cert_proto",
+-    srcs = ["cert.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "cert_cc_proto",
+     deps = [":cert_proto"],
+@@ -40,6 +33,13 @@
+     srcs = [":cert_proto"],
+     grpc_only = True,
+     deps = [":cert_cc_proto"],
++)
++
++proto_library(
++    name = "cert_proto",
++    srcs = ["cert.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/common/BUILD.bazel
++++ b/common/BUILD.bazel
+@@ -22,16 +22,16 @@
+     licenses = ["notice"],
+ )
+ 
++cc_proto_library(
++    name = "common_cc_proto",
++    deps = [":common_proto"],
++)
++
+ proto_library(
+     name = "common_proto",
+     srcs = ["common.proto"],
+     import_prefix = "github.com/openconfig/gnoi",
+     deps = ["//types:types_proto"],
+-)
+-
+-cc_proto_library(
+-    name = "common_cc_proto",
+-    deps = [":common_proto"],
+ )
+ 
+ go_proto_library(
+--- a/containerz/BUILD.bazel
++++ b/containerz/BUILD.bazel
+@@ -23,18 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "containerz_proto",
+-    srcs = ["containerz.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//common:common_proto",
+-        "//types:types_proto",
+-        "@com_google_googleapis//google/rpc:status_proto",
+-        "@com_google_protobuf//:timestamp_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "containerz_cc_proto",
+     deps = [":containerz_proto"],
+@@ -45,6 +33,18 @@
+     srcs = [":containerz_proto"],
+     grpc_only = True,
+     deps = [":containerz_cc_proto"],
++)
++
++proto_library(
++    name = "containerz_proto",
++    srcs = ["containerz.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//common:common_proto",
++        "//types:types_proto",
++        "@com_google_googleapis//google/rpc:status_proto",
++        "@com_google_protobuf//:timestamp_proto",
++    ],
+ )
+ 
+ go_proto_library(
+--- a/debug/BUILD.bazel
++++ b/debug/BUILD.bazel
+@@ -23,16 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "debug_proto",
+-    srcs = ["debug.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-        "@com_google_protobuf//:any_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "debug_cc_proto",
+     deps = [":debug_proto"],
+@@ -43,6 +33,16 @@
+     srcs = [":debug_proto"],
+     grpc_only = True,
+     deps = [":debug_cc_proto"],
++)
++
++proto_library(
++    name = "debug_proto",
++    srcs = ["debug.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//types:types_proto",
++        "@com_google_protobuf//:any_proto",
++    ],
+ )
+ 
+ go_proto_library(
+--- a/diag/BUILD.bazel
++++ b/diag/BUILD.bazel
+@@ -23,15 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "diag_proto",
+-    srcs = ["diag.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "diag_cc_proto",
+     deps = [":diag_proto"],
+@@ -42,6 +33,13 @@
+     srcs = [":diag_proto"],
+     grpc_only = True,
+     deps = [":diag_cc_proto"],
++)
++
++proto_library(
++    name = "diag_proto",
++    srcs = ["diag.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/factory_reset/BUILD.bazel
++++ b/factory_reset/BUILD.bazel
+@@ -23,15 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "factory_reset_proto",
+-    srcs = ["factory_reset.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "factory_reset_cc_proto",
+     deps = [":factory_reset_proto"],
+@@ -42,6 +33,13 @@
+     srcs = [":factory_reset_proto"],
+     grpc_only = True,
+     deps = [":factory_reset_cc_proto"],
++)
++
++proto_library(
++    name = "factory_reset_proto",
++    srcs = ["factory_reset.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/file/BUILD.bazel
++++ b/file/BUILD.bazel
+@@ -23,16 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "file_proto",
+-    srcs = ["file.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//common:common_proto",
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "file_cc_proto",
+     deps = [":file_proto"],
+@@ -43,6 +33,16 @@
+     srcs = [":file_proto"],
+     grpc_only = True,
+     deps = [":file_cc_proto"],
++)
++
++proto_library(
++    name = "file_proto",
++    srcs = ["file.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//common:common_proto",
++        "//types:types_proto",
++    ],
+ )
+ 
+ go_proto_library(
+--- a/healthz/BUILD.bazel
++++ b/healthz/BUILD.bazel
+@@ -23,6 +23,18 @@
+     licenses = ["notice"],
+ )
+ 
++cc_proto_library(
++    name = "healthz_cc_proto",
++    deps = [":healthz_proto"],
++)
++
++cc_grpc_library(
++    name = "healthz_cc_grpc_proto",
++    srcs = [":healthz_proto"],
++    grpc_only = True,
++    deps = [":healthz_cc_proto"],
++)
++
+ proto_library(
+     name = "healthz_proto",
+     srcs = ["healthz.proto"],
+@@ -42,25 +54,11 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/healthz",
+     proto = ":healthz_proto",
+-    deps = [
+-        "//types",
+-    ],
++    deps = ["//types"],
+ )
+ 
+ go_library(
+     name = "healthz",
+     embed = [":healthz_go_proto"],
+     importpath = "github.com/openconfig/gnoi/healthz",
+-)
+-
+-cc_proto_library(
+-    name = "healthz_cc_proto",
+-    deps = [":healthz_proto"],
+-)
+-
+-cc_grpc_library(
+-    name = "healthz_cc_grpc_proto",
+-    srcs = [":healthz_proto"],
+-    grpc_only = True,
+-    deps = [":healthz_cc_proto"],
+ )
+--- a/layer2/BUILD.bazel
++++ b/layer2/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "layer2_proto",
+-    srcs = ["layer2.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "layer2_cc_proto",
+     deps = [":layer2_proto"],
+@@ -40,6 +33,13 @@
+     srcs = [":layer2_proto"],
+     grpc_only = True,
+     deps = [":layer2_cc_proto"],
++)
++
++proto_library(
++    name = "layer2_proto",
++    srcs = ["layer2.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/mpls/BUILD.bazel
++++ b/mpls/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "mpls_proto",
+-    srcs = ["mpls.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "mpls_cc_proto",
+     deps = [":mpls_proto"],
+@@ -40,6 +33,13 @@
+     srcs = [":mpls_proto"],
+     grpc_only = True,
+     deps = [":mpls_cc_proto"],
++)
++
++proto_library(
++    name = "mpls_proto",
++    srcs = ["mpls.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/os/BUILD.bazel
++++ b/os/BUILD.bazel
+@@ -23,17 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "os_proto",
+-    srcs = ["os.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//bootconfig:bootconfig_proto",
+-        "//common:common_proto",
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "os_cc_proto",
+     deps = [":os_proto"],
+@@ -44,6 +33,17 @@
+     srcs = [":os_proto"],
+     grpc_only = True,
+     deps = [":os_cc_proto"],
++)
++
++proto_library(
++    name = "os_proto",
++    srcs = ["os.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//bootconfig:bootconfig_proto",
++        "//common:common_proto",
++        "//types:types_proto",
++    ],
+ )
+ 
+ go_proto_library(
+--- a/otdr/BUILD.bazel
++++ b/otdr/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "otdr_proto",
+-    srcs = ["otdr.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "otdr_cc_proto",
+     deps = [":otdr_proto"],
+@@ -40,6 +33,13 @@
+     srcs = [":otdr_proto"],
+     grpc_only = True,
+     deps = [":otdr_cc_proto"],
++)
++
++proto_library(
++    name = "otdr_proto",
++    srcs = ["otdr.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/packet_capture/BUILD.bazel
++++ b/packet_capture/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "pcap_proto",
+-    srcs = ["packet_capture.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    visibility = ["//visibility:public"],
+-)
+-
+ cc_proto_library(
+     name = "pcap_cc_proto",
+     deps = [":pcap_proto"],
+@@ -42,6 +35,19 @@
+     deps = [":pcap_cc_proto"],
+ )
+ 
++go_library(
++    name = "pcap",
++    embed = [":pcap_go_proto"],
++    importpath = "github.com/openconfig/gnoi/pcap",
++    visibility = ["//visibility:public"],
++)
++
++proto_library(
++    name = "pcap_proto",
++    srcs = ["packet_capture.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++)
++
+ go_proto_library(
+     name = "pcap_go_proto",
+     compilers = [
+@@ -50,19 +56,10 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/packet_capture",
+     proto = ":pcap_proto",
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_library(
+-    name = "pcap",
+-    embed = [":pcap_go_proto"],
+-    importpath = "github.com/openconfig/gnoi/pcap",
+-    visibility = ["//visibility:public"],
+-)
+-
+-go_library(
+     name = "packet_capture",
+     embed = [":pcap_go_proto"],
+     importpath = "github.com/openconfig/gnoi/packet_capture",
+-    visibility = ["//visibility:public"],
+ )
+--- a/packet_link_qualification/BUILD.bazel
++++ b/packet_link_qualification/BUILD.bazel
+@@ -23,19 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "linkqual_proto",
+-    srcs = ["packet_link_qualification.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        "//types:types_proto",
+-        "@com_google_googleapis//google/rpc:status_proto",
+-        "@com_google_protobuf//:duration_proto",
+-        "@com_google_protobuf//:timestamp_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "linkqual_cc_proto",
+     deps = [":linkqual_proto"],
+@@ -48,6 +35,25 @@
+     deps = [":linkqual_cc_proto"],
+ )
+ 
++go_library(
++    name = "linkqual",
++    embed = [":linkqual_go_proto"],
++    importpath = "github.com/openconfig/gnoi/linkqual",
++    visibility = ["//visibility:public"],
++)
++
++proto_library(
++    name = "linkqual_proto",
++    srcs = ["packet_link_qualification.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//types:types_proto",
++        "@com_google_googleapis//google/rpc:status_proto",
++        "@com_google_protobuf//:duration_proto",
++        "@com_google_protobuf//:timestamp_proto",
++    ],
++)
++
+ go_proto_library(
+     name = "linkqual_go_proto",
+     compilers = [
+@@ -56,7 +62,6 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/packet_link_qualification",
+     proto = ":linkqual_proto",
+-    visibility = ["//visibility:public"],
+     deps = [
+         "//types",
+         "@org_golang_google_genproto_googleapis_rpc//status",
+@@ -64,15 +69,7 @@
+ )
+ 
+ go_library(
+-    name = "linkqual",
+-    embed = [":linkqual_go_proto"],
+-    importpath = "github.com/openconfig/gnoi/linkqual",
+-    visibility = ["//visibility:public"],
+-)
+-
+-go_library(
+     name = "packet_link_qualification",
+     embed = [":linkqual_go_proto"],
+     importpath = "github.com/openconfig/gnoi/packet_link_qualification",
+-    visibility = ["//visibility:public"],
+ )
+--- a/software_bundle/BUILD.bazel
++++ b/software_bundle/BUILD.bazel
+@@ -23,15 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "software_bundle_proto",
+-    srcs = ["software_bundle.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "software_bundle_cc_proto",
+     deps = [":software_bundle_proto"],
+@@ -42,6 +33,13 @@
+     srcs = [":software_bundle_proto"],
+     grpc_only = True,
+     deps = [":software_bundle_cc_proto"],
++)
++
++proto_library(
++    name = "software_bundle_proto",
++    srcs = ["software_bundle.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/system/BUILD.bazel
++++ b/system/BUILD.bazel
+@@ -23,16 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "system_proto",
+-    srcs = ["system.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//common:common_proto",
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "system_cc_proto",
+     deps = [":system_proto"],
+@@ -43,6 +33,16 @@
+     srcs = [":system_proto"],
+     grpc_only = True,
+     deps = [":system_cc_proto"],
++)
++
++proto_library(
++    name = "system_proto",
++    srcs = ["system.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//common:common_proto",
++        "//types:types_proto",
++    ],
+ )
+ 
+ go_proto_library(
+--- a/types/BUILD.bazel
++++ b/types/BUILD.bazel
+@@ -22,16 +22,16 @@
+     licenses = ["notice"],
+ )
+ 
++cc_proto_library(
++    name = "types_cc_proto",
++    deps = [":types_proto"],
++)
++
+ proto_library(
+     name = "types_proto",
+     srcs = ["types.proto"],
+     import_prefix = "github.com/openconfig/gnoi",
+     deps = ["@com_google_protobuf//:descriptor_proto"],
+-)
+-
+-cc_proto_library(
+-    name = "types_cc_proto",
+-    deps = [":types_proto"],
+ )
+ 
+ go_proto_library(
+--- a/wavelength_router/BUILD.bazel
++++ b/wavelength_router/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "wavelength_router_proto",
+-    srcs = ["wavelength_router.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "wavelength_router_cc_proto",
+     deps = [":wavelength_router_proto"],
+@@ -40,6 +33,13 @@
+     srcs = [":wavelength_router_proto"],
+     grpc_only = True,
+     deps = [":wavelength_router_cc_proto"],
++)
++
++proto_library(
++    name = "wavelength_router_proto",
++    srcs = ["wavelength_router.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(

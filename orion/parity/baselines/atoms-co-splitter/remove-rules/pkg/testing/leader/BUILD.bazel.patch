@@ -1,0 +1,14 @@
+--- a/pkg/testing/leader/BUILD.bazel
++++ b/pkg/testing/leader/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "leader",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["local.go"],
+     importpath = "go.atoms.co/splitter/pkg/testing/leader",
+     visibility = ["//visibility:public"],
+     deps = [

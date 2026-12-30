@@ -1,0 +1,14 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# A mapped ts_project whose pinned srcs list its asset becomes a js_library.
+# gazelle:js_files **/*.ts
+
+load("//:my.bzl", "my_ts_project")
+
+js_library(
+    name = "pinned",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],  # keep
+)

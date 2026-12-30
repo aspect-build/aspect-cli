@@ -1,0 +1,16 @@
+for x in y: pass
+# after a one-line for
+load("@npm//:defs.bzl",  # #
+ "npm_link_all_packages")
+"""Module docstring."""
+
+load("@deps-test//my:rules.bzl", "x_lib", "x_lib")
+
+x_lib(
+    name = "i",
+    deps =
+   [":node_modules/typescript"
+      # c153
+]
+    ,
+)

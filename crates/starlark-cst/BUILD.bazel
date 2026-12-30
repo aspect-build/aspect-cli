@@ -1,0 +1,19 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "starlark-cst",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "starlark-cst_test",
+    crate = ":starlark-cst",
+)
+
+rust_test(
+    name = "cst_test",
+    size = "small",
+    srcs = ["tests/cst.rs"],
+    deps = [":starlark-cst"],
+)

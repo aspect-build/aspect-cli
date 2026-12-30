@@ -1,0 +1,32 @@
+--- a/tools/schemadrift/BUILD.bazel
++++ b/tools/schemadrift/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++# Read as data by the conformance tests. keep
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "schemadrift_lib",
+     srcs = [
+@@ -21,14 +29,6 @@
+ go_binary(
+     name = "schemadrift",
+     embed = [":schemadrift_lib"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-# Read as data by the conformance tests. keep
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+     visibility = ["//visibility:public"],
+ )
+ 

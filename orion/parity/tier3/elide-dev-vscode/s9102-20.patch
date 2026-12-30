@@ -1,0 +1,21 @@
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/@icons/x.svg
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "config0js",
++    srcs = [
++        "types.d.ts",
++    ],  # keep
++)
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/a0.ts
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/data.json
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/index.ts
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/types.d.ts
+@@ -0,0 +1,1 @@
++import "./data.json";

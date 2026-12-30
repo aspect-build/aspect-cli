@@ -1,0 +1,42 @@
+"""An `rb_library` per `.rb` file, with a `@bundle` dependency for each gem it requires."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.rb:
+        ctx.targets.add(
+            "rb_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": ["@bundle//:{}".format(m.captures["module"][0].text.strip("'")) for m in src.extracted.imports],
+            },
+        )
+
+ruby_test = generate.language(
+    name = "ruby_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "rb_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"rb": generate.match.extensions(".rb")},
+    extract = {
+        "imports": generate.extract.ast(
+            "ruby",
+            """
+                (call
+                    method: (identifier) @method
+                    arguments: (argument_list (string) @module)
+                    (#eq? @method "require")
+                )
+            """,
+            filter = "*.rb",
+        ),
+    },
+    generate_rules = _generate_rules,
+)

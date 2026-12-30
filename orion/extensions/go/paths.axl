@@ -1,0 +1,259 @@
+"""Slash-separated path helpers with the semantics of Go's `path` package and Gazelle's `pathtools`."""
+
+def _clean(p: str) -> str:
+    """Go's `path.Clean`."""
+    if p == "":
+        return "."
+    rooted = p.startswith("/")
+    out = []
+    for part in p.split("/"):
+        if part == "" or part == ".":
+            continue
+        if part == "..":
+            if out and out[-1] != "..":
+                out.pop()
+            elif not rooted:
+                out.append("..")
+            continue
+        out.append(part)
+    joined = "/".join(out)
+    if rooted:
+        return "/" + joined
+    return joined or "."
+
+def _join(*parts) -> str:
+    """Go's `path.Join`: the non-empty parts joined and cleaned, or `""` when all are empty."""
+    kept = [p for p in parts if p != ""]
+    if not kept:
+        return ""
+    return _clean("/".join(kept))
+
+def _dir(p: str) -> str:
+    """Go's `path.Dir`: `"."` for a path without a slash."""
+    i = p.rfind("/")
+    return _clean(p[:i + 1])
+
+def _base(p: str) -> str:
+    """Go's `path.Base`."""
+    if p == "":
+        return "."
+    trimmed = p.rstrip("/")
+    if trimmed == "":
+        return "/"
+    return trimmed[trimmed.rfind("/") + 1:]
+
+def _trim_trailing_slash(p: str) -> str:
+    trimmed = p.rstrip("/")
+    return trimmed if trimmed else p[:1]
+
+def _has_prefix(p: str, prefix: str) -> bool:
+    """`pathtools.HasPrefix`: whether `prefix` is `p` or a directory above it."""
+    p = _trim_trailing_slash(p)
+    prefix = _trim_trailing_slash(prefix)
+    return prefix == "" or p == prefix or p.startswith(prefix + "/")
+
+def _trim_prefix(p: str, prefix: str) -> str:
+    """`pathtools.TrimPrefix`: `p` without the directory `prefix`, or `p` when it is not under it."""
+    orig = p
+    p = _trim_trailing_slash(p)
+    prefix = _trim_trailing_slash(prefix)
+    if prefix == "":
+        return orig
+    if prefix == p:
+        return ""
+    return p.removeprefix(prefix + "/")
+
+def _ext(p: str) -> str:
+    """Go's `path.Ext`: the suffix from the final dot of the last element, or `""`."""
+    for i in range(len(p) - 1, -1, -1):
+        c = p[i]
+        if c == "/":
+            break
+        if c == ".":
+            return p[i:]
+    return ""
+
+def _last_index(p: str, sub: str) -> int:
+    """`pathtools.LastIndex`: where the last run of whole components equal to `sub` starts in `p`, or -1."""
+    if sub == "":
+        return len(p)
+    if sub.startswith("/"):
+        return 0 if _has_prefix(p, sub) else -1
+    if p == "" or p == "/":
+        return -1
+    i = len(p)
+    for _ in range(len(p) + 1):
+        slash = p.rfind("/", 0, i)
+        i = 0 if slash < 0 else slash + 1
+        suffix = p[i:]
+        if len(suffix) >= len(sub) and suffix[:len(sub)] == sub and (len(suffix) == len(sub) or suffix[len(sub)] == "/"):
+            return i
+        if i == 0 or (p[0] == "/" and i == 1):
+            return -1
+        i = i - 1
+    return -1
+
+def _rel_base_name(rel: str, prefix: str, root_name: str) -> str:
+    """`pathtools.RelBaseName`, given the base name of the repository root."""
+    base = _base(rel)
+    if base == "." or base == "/":
+        base = _base(prefix)
+    if base == "." or base == "/":
+        base = root_name
+    if base == "." or base == "/" or base == "":
+        base = "root"
+    return base
+
+def _is_local_import(p: str) -> bool:
+    """Go's `build.IsLocalImport`."""
+    return p == "." or p == ".." or p.startswith("./") or p.startswith("../")
+
+def _scan_chunk(pattern: list[str]) -> tuple:
+    star = False
+    for _ in range(len(pattern)):
+        if not pattern or pattern[0] != "*":
+            break
+        pattern = pattern[1:]
+        star = True
+    inrange = False
+    i = 0
+    for _ in range(len(pattern)):
+        if i >= len(pattern):
+            break
+        c = pattern[i]
+        if c == "\\":
+            if i + 1 < len(pattern):
+                i += 1
+        elif c == "[":
+            inrange = True
+        elif c == "]":
+            inrange = False
+        elif c == "*" and not inrange:
+            break
+        i += 1
+    return star, pattern[:i], pattern[i:]
+
+def _get_esc(chunk: list[str]) -> tuple:
+    if not chunk or chunk[0] == "-" or chunk[0] == "]":
+        return None, chunk, True
+    if chunk[0] == "\\":
+        chunk = chunk[1:]
+        if not chunk:
+            return None, chunk, True
+    r = chunk[0]
+    chunk = chunk[1:]
+    return r, chunk, not chunk
+
+def _match_chunk(chunk: list[str], s: list[str]) -> tuple:
+    """Go's `matchChunk`: (rest, ok, bad pattern)."""
+    failed = False
+    for _ in range(len(chunk) + 1):
+        if not chunk:
+            break
+        if not failed and not s:
+            failed = True
+        c = chunk[0]
+        if c == "[":
+            r = ""
+            if not failed:
+                r = s[0]
+                s = s[1:]
+            chunk = chunk[1:]
+            negated = False
+            if chunk and chunk[0] == "^":
+                negated = True
+                chunk = chunk[1:]
+            match = False
+            nrange = 0
+            for _ in range(len(chunk) + 1):
+                if chunk and chunk[0] == "]" and nrange > 0:
+                    chunk = chunk[1:]
+                    break
+                lo, chunk, bad = _get_esc(chunk)
+                if bad:
+                    return [], False, True
+                hi = lo
+                if chunk[0] == "-":
+                    hi, chunk, bad = _get_esc(chunk[1:])
+                    if bad:
+                        return [], False, True
+                if r != "" and lo <= r and r <= hi:
+                    match = True
+                nrange += 1
+            if match == negated:
+                failed = True
+        elif c == "?":
+            if not failed:
+                if s[0] == "/":
+                    failed = True
+                s = s[1:]
+            chunk = chunk[1:]
+        else:
+            if c == "\\":
+                chunk = chunk[1:]
+                if not chunk:
+                    return [], False, True
+            if not failed:
+                if chunk[0] != s[0]:
+                    failed = True
+                s = s[1:]
+            chunk = chunk[1:]
+    if failed:
+        return [], False, False
+    return s, True, False
+
+def _match(pattern: str, name: str) -> tuple:
+    """Go's `path.Match`: (matched, bad pattern)."""
+    pattern = list(pattern.elems())
+    name = list(name.elems())
+    for _ in range(len(pattern) + 1):
+        if not pattern:
+            break
+        star, chunk, pattern = _scan_chunk(pattern)
+        if star and not chunk:
+            return "/" not in name, False
+        t, ok, bad = _match_chunk(chunk, name)
+        if ok and (not t or pattern):
+            name = t
+            continue
+        if bad:
+            return False, True
+        matched = False
+        if star:
+            for i in range(len(name)):
+                if name[i] == "/":
+                    break
+                t, ok, bad = _match_chunk(chunk, name[i + 1:])
+                if ok:
+                    if not pattern and t:
+                        continue
+                    name = t
+                    matched = True
+                    break
+                if bad:
+                    return False, True
+        if matched:
+            continue
+        for _ in range(len(pattern) + 1):
+            if not pattern:
+                break
+            _, chunk, pattern = _scan_chunk(pattern)
+            _, _, bad = _match_chunk(chunk, [])
+            if bad:
+                return False, True
+        return False, False
+    return not name, False
+
+paths = namespace(
+    clean = _clean,
+    join = _join,
+    dir = _dir,
+    base = _base,
+    has_prefix = _has_prefix,
+    trim_prefix = _trim_prefix,
+    ext = _ext,
+    last_index = _last_index,
+    rel_base_name = _rel_base_name,
+    is_local_import = _is_local_import,
+    match = _match,
+)

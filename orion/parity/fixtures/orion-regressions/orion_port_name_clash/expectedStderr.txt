@@ -1,0 +1,1 @@
+aspect-gazelle: Error running gazelle: Source rule generation error: failed to generate target "//clash:lib" of kind "tool": a target of kind "filegroup" with the same name already exists.

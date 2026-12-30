@@ -1,0 +1,9 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:js_files **/*.js
+
+ts_project(
+    name = "root",
+    srcs = ["main.js"],  # keep
+    assets = ["img/logo.svg"],
+)

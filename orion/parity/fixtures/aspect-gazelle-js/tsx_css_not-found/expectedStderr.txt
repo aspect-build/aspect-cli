@@ -1,0 +1,5 @@
+Failed to validate dependencies for target "@tsx_css_not-found":
+
+Import "/abs/styles.css" from "main.tsx" is an unknown js dependency
+
+Import "./styles.css" from "main.tsx" is an unknown js dependency

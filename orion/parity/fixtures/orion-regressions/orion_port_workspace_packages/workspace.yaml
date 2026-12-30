@@ -1,0 +1,5 @@
+packages:
+  - libs/util
+  - apps/web
+  - libs/core
+  - libs/missing

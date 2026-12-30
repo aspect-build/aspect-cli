@@ -1,0 +1,95 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "orion-core",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = [
+        "//crates/axl-runtime:__pkg__",
+        "//crates/orion-parity:__pkg__",
+    ],
+    deps = [
+        "//crates/bazel-starlark",
+        "//crates/orion-axl",
+        "//crates/orion-extract",
+        "//crates/starlark-cst",
+        "@crates//anyhow",
+        "@crates//blake3",
+        "@crates//libc",
+        "@crates//regex",
+        "@crates//tracing",
+    ],
+)
+
+rust_test(
+    name = "orion-core_test",
+    size = "small",
+    crate = ":orion-core",
+    # The extensions whose kinds the merge tests read.
+    data = [
+        "//orion/extensions/buf:files",
+        "//orion/extensions/bzl:files",
+        "//orion/extensions/cc:files",
+        "//orion/extensions/go:files",
+        "//orion/extensions/js:files",
+        "//orion/extensions/kotlin:files",
+        "//orion/extensions/proto:files",
+        "//orion/extensions/python:files",
+        "//orion/extensions/visibility:files",
+    ],
+    deps = ["@crates//tempfile"],
+)
+
+rust_test(
+    name = "e2e_test",
+    size = "small",
+    srcs = ["tests/e2e.rs"],
+    # The extensions and testdata the end-to-end tests run.
+    data = [
+        "//orion/extensions/buf:files",
+        "//orion/extensions/bzl:files",
+        "//orion/extensions/cc:files",
+        "//orion/extensions/go:files",
+        "//orion/extensions/js:files",
+        "//orion/extensions/kotlin:files",
+        "//orion/extensions/proto:files",
+        "//orion/extensions/python:files",
+        "//orion/extensions/visibility:files",
+        "//orion/parity/languages:files",
+    ],
+    deps = [
+        ":orion-core",
+        "//crates/orion-axl",
+        "//crates/orion-extract",
+        "@crates//tempfile",
+    ],
+)
+
+rust_test(
+    name = "globs_test",
+    size = "small",
+    srcs = ["tests/globs.rs"],
+    # The test language the glob tests run.
+    data = ["//orion/parity/languages:files"],
+    deps = [
+        ":orion-core",
+        "//crates/orion-axl",
+        "@crates//tempfile",
+    ],
+)
+
+rust_test(
+    name = "watch_test",
+    size = "small",
+    srcs = ["tests/watch.rs"],
+    # The extensions the watch tests run.
+    data = [
+        "//orion/extensions/go:files",
+        "//orion/extensions/proto:files",
+        "//orion/extensions/visibility:files",
+    ],
+    deps = [
+        ":orion-core",
+        "//crates/orion-axl",
+        "@crates//tempfile",
+    ],
+)

@@ -1,0 +1,9 @@
+--- a/internal/section/BUILD.bazel
++++ b/internal/section/BUILD.bazel
+@@ -18,5 +18,5 @@
+     name = "section",
+     srcs = ["section.go"],
+     importpath = "github.com/google/google-tlog-witness/internal/section",
+-    visibility = ["//tools:__subpackages__"],
++    visibility = ["//:__subpackages__"],
+ )

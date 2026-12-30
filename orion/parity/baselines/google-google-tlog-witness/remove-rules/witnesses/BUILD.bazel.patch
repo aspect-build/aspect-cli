@@ -1,0 +1,9 @@
+--- a/witnesses/BUILD.bazel
++++ b/witnesses/BUILD.bazel
+@@ -30,6 +30,5 @@
+ go_test(
+     name = "witnesses_test",
+     srcs = ["witness_files_test.go"],
+-    data = glob(["*.txt"]),
+     deps = ["//internal/vkey"],
+ )

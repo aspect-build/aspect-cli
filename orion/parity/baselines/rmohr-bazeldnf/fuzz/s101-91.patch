@@ -1,0 +1,32 @@
+--- a/pkg/xattr/BUILD.bazel
++++ b/pkg/xattr/BUILD.bazel
+@@ -1,8 +1,11 @@
++load("@protobuf//bazel:proto_library.bzl", "proto_library")
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
++load("@rules_go//proto:def.bzl", "go_proto_library")
+ 
+ go_library(
+     name = "xattr",
+     srcs = ["xattr.go"],
++    embed = [":core1_go_proto"],
+     importpath = "github.com/rmohr/bazeldnf/pkg/xattr",
+     visibility = ["//visibility:public"],
+ )
+@@ -13,4 +16,17 @@
+     data = glob(["testdata/**"]),
+     embed = [":xattr"],
+     deps = ["@com_github_onsi_gomega//:gomega"],
++)
++
++proto_library(
++    name = "core1_proto",
++    srcs = ["core1.proto"],
++    visibility = ["//visibility:public"],
++)
++
++go_proto_library(
++    name = "core1_go_proto",
++    importpath = "github.com/rmohr/bazeldnf/pkg/xattr",
++    proto = ":core1_proto",
++    visibility = ["//visibility:public"],
+ )

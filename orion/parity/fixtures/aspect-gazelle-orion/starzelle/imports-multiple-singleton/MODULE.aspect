@@ -1,0 +1,1 @@
+use_generate_language("widget.axl", "multiple_singleton")

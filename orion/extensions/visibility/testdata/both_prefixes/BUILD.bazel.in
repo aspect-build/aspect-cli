@@ -1,0 +1,2 @@
+# gazelle:default_visibility //a:__pkg__
+# aspect:default_visibility //b:__pkg__

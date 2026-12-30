@@ -1,0 +1,27 @@
+"""An `owned` rule per directory with `.src` files, listing its owners from the repository's own `tools/owners.bzl`, which loads as AXL."""
+
+load("@aspect//generate/api.axl", "generate")
+load("//tools:owners.bzl", "owners_of")
+
+def _generate(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.src:
+        return
+    ctx.targets.add("owned", "owned", attrs = {
+        "srcs": [s.path for s in ctx.sources.src],
+        "owners": owners_of(ctx.rel),
+    })
+
+owned = generate.language(
+    name = "owned",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "owned",
+            loaded_from = "@acme//rules:owned.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs", "owners"],
+        ),
+    ],
+    sources = {"src": generate.match.extensions(".src")},
+    generate_rules = _generate,
+)

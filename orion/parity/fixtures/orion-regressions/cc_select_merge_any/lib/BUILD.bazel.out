@@ -1,0 +1,25 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "common",
+    hdrs = ["common.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "linux",
+    hdrs = ["linux.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "pinned",
+    hdrs = ["pinned.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "win",
+    hdrs = ["win.h"],
+    visibility = ["//visibility:public"],
+)

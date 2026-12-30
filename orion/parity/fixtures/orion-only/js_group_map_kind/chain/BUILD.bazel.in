@@ -1,0 +1,11 @@
+load("//tools:jest.bzl", "jest_test")
+
+# jest_test is mapped on: the group's rules follow the chain, and the existing
+# rule is renamed as any rule of a mapped kind.
+# gazelle:map_kind jest_test jest_ts_test //tools:jest_ts.bzl
+
+jest_test(
+    name = "chain_tests",
+    testonly = True,
+    srcs = ["c.spec.ts"],
+)

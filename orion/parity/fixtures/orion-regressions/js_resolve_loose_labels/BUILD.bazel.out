@@ -1,0 +1,24 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:js_resolve foo @foo
+# gazelle:js_resolve bar /bar
+# gazelle:js_resolve baz @baz//:baz
+# gazelle:js_resolve qux @@qux
+# gazelle:js_visibility //a @foo /b @@c//d:d
+
+ts_project(
+    name = "root",
+    srcs = ["a.ts"],
+    visibility = [
+        ":/b",
+        "//a",
+        "@@c//d",
+        "@foo",
+    ],
+    deps = [
+        ":/bar",
+        "@@qux//:qux",
+        "@baz",
+        "@foo",
+    ],
+)

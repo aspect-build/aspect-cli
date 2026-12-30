@@ -1,0 +1,13 @@
+--- a/cargo_env/BUILD.bazel
++++ b/cargo_env/BUILD.bazel
+@@ -13,7 +13,8 @@
+         "@bazel_skylib//lib:paths",
+         "@bazel_skylib//lib:shell",
+         "@bazel_skylib//rules/directory:providers",
+-        "@rules_cc//cc/common",
+-        "@rules_shell//shell:rules_bzl",
++        "@rules_cc//cc/common:cc_common",
++        "@rules_cc//cc/common:cc_info",
++        "@rules_shell//shell:sh_binary",
+     ],
+ )

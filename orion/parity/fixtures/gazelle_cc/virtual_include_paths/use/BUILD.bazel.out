@@ -1,0 +1,88 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# gazelle:cc_group unit
+# gazelle:cc_unresolved_deps error
+
+cc_library(
+    name = "use_rule",
+    srcs = ["use_rule.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule"],
+)
+
+cc_library(
+    name = "use_rule_AbsStrippedPrefix",
+    srcs = ["use_rule_AbsStrippedPrefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_AbsStrippedPrefix"],
+)
+
+cc_library(
+    name = "use_rule_AbsStrippedPrefix_Prefix",
+    srcs = ["use_rule_AbsStrippedPrefix_Prefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_AbsStrippedPrefix_Prefix"],
+)
+
+cc_library(
+    name = "use_rule_Includes",
+    srcs = ["use_rule_Includes.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Includes"],
+)
+
+cc_library(
+    name = "use_rule_Includes_AbsStrippedPrefix",
+    srcs = ["use_rule_Includes_AbsStrippedPrefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Includes_AbsStrippedPrefix"],
+)
+
+cc_library(
+    name = "use_rule_Includes_AbsStrippedPrefix_Prefix",
+    srcs = ["use_rule_Includes_AbsStrippedPrefix_Prefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Includes_AbsStrippedPrefix_Prefix"],
+)
+
+cc_library(
+    name = "use_rule_Includes_Prefix",
+    srcs = ["use_rule_Includes_Prefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Includes_Prefix"],
+)
+
+cc_library(
+    name = "use_rule_Includes_RelStrippedPrefix",
+    srcs = ["use_rule_Includes_RelStrippedPrefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Includes_RelStrippedPrefix"],
+)
+
+cc_library(
+    name = "use_rule_Includes_RelStrippedPrefix_Prefix",
+    srcs = ["use_rule_Includes_RelStrippedPrefix_Prefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Includes_RelStrippedPrefix_Prefix"],
+)
+
+cc_library(
+    name = "use_rule_Prefix",
+    srcs = ["use_rule_Prefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_Prefix"],
+)
+
+cc_library(
+    name = "use_rule_RelStrippedPrefix",
+    srcs = ["use_rule_RelStrippedPrefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_RelStrippedPrefix"],
+)
+
+cc_library(
+    name = "use_rule_RelStrippedPrefix_Prefix",
+    srcs = ["use_rule_RelStrippedPrefix_Prefix.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//lib:rule_RelStrippedPrefix_Prefix"],
+)

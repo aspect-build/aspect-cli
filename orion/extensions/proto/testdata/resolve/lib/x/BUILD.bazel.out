@@ -1,0 +1,8 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+proto_library(
+    name = "lib_x_proto",
+    srcs = ["lib.proto"],
+    strip_import_prefix = "/lib",
+    visibility = ["//visibility:public"],
+)

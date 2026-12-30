@@ -1,0 +1,11 @@
+ts_project(
+    name = "src",
+    srcs = [
+        "//x:" + NAME,  # note
+        "index.ts",  # TODO: x
+        "util.ts",
+    ] + glob([
+        # note
+        "*.py",
+    ]),
+)

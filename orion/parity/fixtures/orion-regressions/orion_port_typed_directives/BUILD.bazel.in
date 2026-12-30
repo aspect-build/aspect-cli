@@ -1,0 +1,4 @@
+# gazelle:bundle_shards 3
+# gazelle:bundle_tags first tag
+# gazelle:bundle_tags second
+# gazelle:bundle_strict True

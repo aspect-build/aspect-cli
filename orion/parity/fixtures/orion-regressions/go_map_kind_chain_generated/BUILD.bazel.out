@@ -1,0 +1,3 @@
+# gazelle:prefix example.com/m
+# gazelle:map_kind go_library my_go //:my.bzl
+# gazelle:map_kind my_go my_go2 //:my2.bzl

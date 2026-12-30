@@ -1,0 +1,20 @@
+--- a/src/infrastructure/BUILD.bazel
++++ b/src/infrastructure/BUILD.bazel
+@@ -9,17 +9,10 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//e2e:__subpackages__",
+-        "//src:__pkg__",
+-        "//src/application:__subpackages__",
+-        "//src/domain:__subpackages__",
+-    ],
+     deps = [
+         "//:node_modules/@nestjs/common",
+         "//:node_modules/@octokit/rest",
+         "//:node_modules/@octokit/types",
+-        "//:node_modules/@types/node",  # keep
+         "//:node_modules/simple-git",
+     ],
+ )

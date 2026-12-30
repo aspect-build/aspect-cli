@@ -1,0 +1,53 @@
+--- a/file/BUILD.bazel
++++ b/file/BUILD.bazel
+@@ -23,16 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "file_proto",
+-    srcs = ["file.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//common:common_proto",
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "file_cc_proto",
+     deps = [":file_proto"],
+@@ -45,6 +35,18 @@
+     deps = [":file_cc_proto"],
+ )
+ 
++go_library(
++    name = "file",
++    embed = [":file_go_proto"],
++    importpath = "github.com/openconfig/gnoi/file",
++)
++
++proto_library(
++    name = "file_proto",
++    srcs = ["file.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++)
++
+ go_proto_library(
+     name = "file_go_proto",
+     compilers = [
+@@ -53,14 +55,4 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/file",
+     proto = ":file_proto",
+-    deps = [
+-        "//common",
+-        "//types",
+-    ],
+-)
+-
+-go_library(
+-    name = "file",
+-    embed = [":file_go_proto"],
+-    importpath = "github.com/openconfig/gnoi/file",
+ )

@@ -1,0 +1,7 @@
+aspect.gazelle_rule_kind("app", {"From": "@t//:r.bzl", "ResolveAttrs": ["deps"]})
+
+def declare(ctx):
+    if ctx.rel == "app":
+        ctx.targets.add(name = "app", kind = "app", attrs = {"deps": [aspect.Import(id = i, provider = "pkgname") for i in ["foo", "bar", "baz"]]})
+
+aspect.orion_extension(id = "apps", declare = declare)

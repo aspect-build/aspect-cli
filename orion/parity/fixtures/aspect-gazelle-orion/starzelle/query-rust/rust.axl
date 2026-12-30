@@ -1,0 +1,39 @@
+"""A `rust_library` per `.rs` file, whose `use` declarations parse with the `rust` grammar."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.rs:
+        ctx.targets.add(
+            "rust_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {"srcs": [src.path]},
+        )
+
+rust_test = generate.language(
+    name = "rust_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "rust_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"rs": generate.match.extensions(".rs")},
+    extract = {
+        "imports": generate.extract.ast(
+            "rust",
+            """
+                (use_declaration
+                    (scoped_identifier
+                    (identifier) @root_crate
+                    (identifier) @module)
+                )
+            """,
+            filter = "*.rs",
+        ),
+    },
+    generate_rules = _generate_rules,
+)

@@ -1,0 +1,3 @@
+# A target with no transpiled sources is a js_library, which has no assets
+# attribute, so js_asset_files matches are added to its srcs.
+# gazelle:js_asset_files *.svg

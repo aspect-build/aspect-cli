@@ -1,0 +1,19 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# :gen declares src/x.ts as types/src/x.d.ts (declaration_dir), but './types/src/x.ts'
+# names only types/src/x.ts.
+# gazelle:generation_mode update_only
+# gazelle:js_files *.ts
+# gazelle:js_files main main.ts
+
+ts_project(
+    name = "gen",
+    srcs = ["src/x.ts"],
+    declaration_dir = "types",
+)
+
+ts_project(
+    name = "main",
+    srcs = ["main.ts"],
+    deps = ["//types"],
+)

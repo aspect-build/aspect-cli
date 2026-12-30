@@ -1,0 +1,19 @@
+js_library(
+# TODO: x
+    name="pkg",
+    srcs = [
+        
+
+"package.json",
+# TODO: x
+        "zz" if X else "aa",
+        # note
+
+"docs/usage.md",
+        "README.md",
+    ],
+    visibility = [# c195
+"//:__pkg__"],  
+ )
+
+# keep

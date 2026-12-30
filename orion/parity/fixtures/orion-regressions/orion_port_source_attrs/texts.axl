@@ -1,0 +1,23 @@
+"""Adds an `x_files` of each package's `.txt` files, passing the sources themselves as attribute values."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    srcs = ctx.sources.txt
+    if not srcs:
+        return
+    ctx.targets.add("x_files", "texts", attrs = {
+        "srcs": srcs,
+        "main": srcs[0],
+        "by_name": {"first": srcs[0]},
+    })
+
+texts = generate.language(
+    name = "texts",
+    api = 0,
+    kinds = [
+        generate.kind(name = "x_files", loaded_from = "@acme_rules//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs", "main"]),
+    ],
+    sources = {"txt": generate.match.extensions(".txt")},
+    generate_rules = _generate_rules,
+)

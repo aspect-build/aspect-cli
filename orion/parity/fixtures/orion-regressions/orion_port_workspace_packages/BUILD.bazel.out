@@ -1,0 +1,12 @@
+load("//tools:workspace.bzl", "workspace_set")
+
+workspace_set(
+    name = "all",
+    members = [
+        "workspace.yaml",
+        "//tools:workspace_base",
+        "//apps/web:pkg",
+        "//libs/core:pkg",
+        "//libs/util:pkg",
+    ],
+)

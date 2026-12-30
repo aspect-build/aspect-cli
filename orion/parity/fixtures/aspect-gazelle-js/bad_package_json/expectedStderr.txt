@@ -1,0 +1,1 @@
+Failed to parse "package.json": invalid character 'o' in literal null (expecting 'u')

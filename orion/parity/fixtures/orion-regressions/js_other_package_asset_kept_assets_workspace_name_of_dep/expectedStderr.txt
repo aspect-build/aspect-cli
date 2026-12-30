@@ -1,0 +1,3 @@
+aspect-gazelle: Error running gazelle: Failed to validate dependencies for target "@probe//app":
+
+Import "../shared/s.svg" from "app/main.ts": no rule provides shared/s.svg, a file of another package, and deps take no files; list it in the srcs of a js_library in its package

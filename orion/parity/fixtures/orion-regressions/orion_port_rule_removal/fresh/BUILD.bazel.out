@@ -1,0 +1,8 @@
+load("@acme_lint//:defs.bzl", "lint_marker")
+
+filegroup(
+    name = "other",
+    srcs = ["b.txt"],
+)
+
+lint_marker(name = "lint")

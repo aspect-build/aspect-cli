@@ -1,0 +1,17 @@
+--- a/internal/controller/BUILD.bazel
++++ b/internal/controller/BUILD.bazel
+@@ -17,6 +17,8 @@
+ 
+ package(default_package_metadata = ["//:package_metadata"])
+ 
++license_check()
++
+ go_library(
+     name = "controller",
+     srcs = ["silence_controller.go"],
+@@ -65,5 +67,3 @@
+         "@io_k8s_sigs_controller_runtime//pkg/reconcile",
+     ],
+ )
+-
+-license_check()

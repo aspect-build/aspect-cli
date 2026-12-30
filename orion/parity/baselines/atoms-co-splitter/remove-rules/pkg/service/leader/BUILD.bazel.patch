@@ -1,0 +1,36 @@
+--- a/pkg/service/leader/BUILD.bazel
++++ b/pkg/service/leader/BUILD.bazel
+@@ -2,10 +2,15 @@
+ 
+ go_library(
+     name = "leader",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "allocation.go",
++        "leader.go",
++        "manager.go",
++        "messages.go",
++        "proxy.go",
++        "worker.go",
++        "writer.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/leader",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -37,8 +42,11 @@
+ 
+ go_test(
+     name = "leader_test",
+-    srcs = glob(["*_test.go"]),
+-    visibility = ["//visibility:private"],
++    srcs = [
++        "allocation_test.go",
++        "leader_test.go",
++        "manager_test.go",
++    ],
+     deps = [
+         ":leader",
+         "//pkg/allocation",

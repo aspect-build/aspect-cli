@@ -1,0 +1,12 @@
+# Only a plain list of assets is removed: a name may hold files the pinned
+# srcs check can't read, so it fails the run.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ASSETS = ["logo.svg"]
+
+ts_project(
+    name = "lib",
+    srcs = ["index.ts"],
+    assets = ASSETS,
+)

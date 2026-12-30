@@ -1,0 +1,83 @@
+"""pnpm workspaces as aspect-gazelle's JS language models them (`language/js/pnpm/workspace.go`, Apache 2.0): projects, their packages and local references."""
+
+load("@aspect//generate/paths.axl", "paths")
+
+def _normalize(project: str) -> str:
+    if project == ".":
+        return ""
+    return project.removesuffix("/")
+
+def add_lockfile(state: dict[str, typing.Any], lockfile: str, projects: typing.Any, repo_label_prefix: str, link_all_name: str) -> None:
+    """`addPnpmLockfile`: registers each project of the lockfile at `lockfile` with its packages, labelled under `link_all_name`."""
+    lockdir = paths.dir(lockfile)
+    state["projects"] = dict(state.get("projects", {}))
+    referenced = dict(state.get("referenced", {}))
+    refs_of_ws = dict(referenced.get(lockfile, {}))
+    for project in sorted(projects.keys()):
+        pkg_dir = _normalize(paths.join(lockdir, project))
+        p = {"workspace": lockfile, "lockdir": lockdir, "packages": {}, "refs": {}}
+        for name in sorted(projects[project].keys()):
+            version = projects[project][name]
+            p["packages"][name] = "%s//%s:%s/%s" % (repo_label_prefix, pkg_dir, link_all_name, name)
+            if version.startswith("link:"):
+                ref = paths.join(pkg_dir, version[len("link:"):])
+                p["refs"][name] = ref
+                refs_of_ws[_normalize(ref)] = True
+            elif version.startswith("file:"):
+                ref = paths.join(lockdir, version[len("file:"):])
+                p["refs"][name] = ref
+                refs_of_ws[_normalize(ref)] = True
+        state["projects"][pkg_dir] = p
+    referenced[lockfile] = refs_of_ws
+    state["referenced"] = referenced
+
+def project_of(state: dict[str, typing.Any], rel: str) -> str | None:
+    """`GetProject`: the nearest project at or above `rel`."""
+    projects = state.get("projects", {})
+    project = rel
+    for _ in range(1000):
+        if project in projects:
+            return project
+        if project == "":
+            return None
+        project = _normalize(paths.split_dir(project))
+    return None
+
+def is_project(state: dict[str, typing.Any], rel: str) -> bool:
+    return _normalize(rel) in state.get("projects", {})
+
+def is_referenced(state: dict[str, typing.Any], rel: str) -> bool:
+    p = state["projects"][_normalize(rel)]
+    return state.get("referenced", {}).get(p["workspace"], {}).get(_normalize(rel), False)
+
+def local_references(state: dict[str, typing.Any], project: str) -> dict[str, str]:
+    return state["projects"][project]["refs"]
+
+def _parent(state: dict[str, typing.Any], project: str) -> str | None:
+    if project == "":
+        return None
+    parent = project_of(state, _normalize(paths.split_dir(project)))
+    if parent == project:
+        return None
+    return parent
+
+def package_label(state: dict[str, typing.Any], project: str, name: str) -> str | None:
+    """`PnpmProject.Get`: the label of package `name` of the project or its nearest ancestor project that has it."""
+    p = project
+    for _ in range(1000):
+        if p == None:
+            return None
+        label = state["projects"][p]["packages"].get(name)
+        if label != None:
+            return label
+        p = _parent(state, p)
+    return None
+
+pnpm = namespace(
+    add_lockfile = add_lockfile,
+    project_of = project_of,
+    is_project = is_project,
+    is_referenced = is_referenced,
+    local_references = local_references,
+    package_label = package_label,
+)

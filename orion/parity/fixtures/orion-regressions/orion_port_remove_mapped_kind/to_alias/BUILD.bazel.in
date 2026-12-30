@@ -1,0 +1,6 @@
+# gazelle:map_kind lint_test alias //tools:lint.bzl
+
+alias(
+    name = "stale",
+    actual = ":a",
+)

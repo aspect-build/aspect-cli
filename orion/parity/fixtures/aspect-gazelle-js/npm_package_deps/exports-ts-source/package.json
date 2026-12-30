@@ -1,0 +1,8 @@
+{
+  "name": "pkg-with-exports-ts-source",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./util": "./src/util.ts"
+  }
+}

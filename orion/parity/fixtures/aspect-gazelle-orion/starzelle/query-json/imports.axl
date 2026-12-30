@@ -1,0 +1,41 @@
+"""An `x_lib` per `.json` file, with `deps` from its `imports` list and `testonly` from its `testonly` field."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.json:
+        doc = src.extracted.doc.value
+        doc = doc if type(doc) == "dict" else {}
+        imports = doc.get("imports")
+        stem = src.path.removesuffix(".json")
+        ctx.targets.add(
+            "x_lib",
+            stem + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "testonly": doc.get("testonly"),
+                "deps": [generate.Import("x", i, src = src.path) for i in (imports if type(imports) == "list" else []) if i],
+            },
+            provides = [generate.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+jsonq_test = generate.language(
+    name = "jsonq_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"json": generate.match.extensions(".json")},
+    extract = {"doc": generate.extract.jsonc(filter = "*.json")},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

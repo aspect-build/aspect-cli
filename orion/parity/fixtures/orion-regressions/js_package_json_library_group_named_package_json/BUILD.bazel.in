@@ -1,0 +1,3 @@
+# gazelle:js_tsconfig_package_deps enabled
+# gazelle:js_files package_json package.json
+# gazelle:js_files **/*.ts

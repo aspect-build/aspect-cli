@@ -1,0 +1,1 @@
+Resolution Error: Import "./lib.ts" from "main.ts" resolved to multiple targets (@ts_extension_imports_ambiguous, @ts_extension_imports_ambiguous//:tsc) - choose one with a "# gazelle:resolve js lib.ts <target>" directive

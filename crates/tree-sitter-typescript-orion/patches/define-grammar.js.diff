@@ -1,0 +1,44 @@
+diff --git a/common/define-grammar.js b/common/define-grammar.js
+index efb0b76..5689dc8 100644
+--- a/common/define-grammar.js
++++ b/common/define-grammar.js
+@@ -52,7 +52,6 @@ module.exports = function defineGrammar(dialect) {
+       [$.nested_type_identifier, $.generic_type, $.primary_type, $.lookup_type, $.index_type_query, $.type],
+       [$.as_expression, $.satisfies_expression, $.primary_type],
+       [$._type_query_member_expression, $.member_expression],
+-      [$.member_expression, $._type_query_member_expression_in_type_annotation],
+       [$._type_query_member_expression, $.primary_expression],
+       [$._type_query_subscript_expression, $.subscript_expression],
+       [$._type_query_subscript_expression, $.primary_expression],
+@@ -63,14 +62,15 @@ module.exports = function defineGrammar(dialect) {
+       [$.decorator_call_expression, $.decorator],
+       [$.literal_type, $.pattern],
+       [$.predefined_type, $.pattern],
+-      [$.call_expression, $._type_query_call_expression],
+-      [$.call_expression, $._type_query_call_expression_in_type_annotation],
+       [$.new_expression, $.primary_expression],
+       [$.meta_property, $.primary_expression],
+       [$.construct_signature, $._property_name],
+     ]),
+ 
+     conflicts: ($, previous) => previous.concat([
++      [$.call_expression, $._type_query_call_expression],
++      [$.call_expression, $._type_query_call_expression_in_type_annotation],
++      [$.member_expression, $._type_query_member_expression_in_type_annotation],
+       [$.call_expression, $.instantiation_expression, $.binary_expression],
+       [$.call_expression, $.instantiation_expression, $.binary_expression, $.unary_expression],
+       [$.call_expression, $.instantiation_expression, $.binary_expression, $.update_expression],
+@@ -322,8 +322,11 @@ module.exports = function defineGrammar(dialect) {
+         seq(
+           'export',
+           'type',
+-          $.export_clause,
+-          optional($._from_clause),
++          choice(
++            seq($.export_clause, optional($._from_clause)),
++            seq('*', $._from_clause),
++            seq($.namespace_export, $._from_clause),
++          ),
+           $._semicolon,
+         ),
+         seq('export', '=', $.expression, $._semicolon),

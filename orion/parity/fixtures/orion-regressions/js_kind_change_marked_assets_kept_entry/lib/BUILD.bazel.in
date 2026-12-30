@@ -1,0 +1,16 @@
+# A # keep line between `=` and the value marks the value, which the merge
+# drops with its kept entries, so the imported other.css would go and the
+# pinned srcs don't hold it. aspect-gazelle checks only the entries not
+# kept, so it drops other.css; Orion fails (a known difference).
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "lib",
+    srcs = ["index.d.ts"],  # keep
+    assets =
+        # keep
+        [
+            "other.css",  # keep
+        ],
+)

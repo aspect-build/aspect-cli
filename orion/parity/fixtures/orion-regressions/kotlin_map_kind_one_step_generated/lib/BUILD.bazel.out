@@ -1,0 +1,6 @@
+load("//:my.bzl", "my_kt")
+
+my_kt(
+    name = "lib",
+    srcs = ["Lib.kt"],
+)

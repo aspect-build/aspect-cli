@@ -1,0 +1,10 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# Every test moves to the slow group: the jest_test and its load go.
+# gazelle:js_test_files slow *.spec.ts
+
+ts_project(
+    name = "slow",
+    testonly = True,
+    srcs = ["a.spec.ts"],
+)

@@ -1,0 +1,7 @@
+load("//tools:svc.bzl", "svc_test")
+
+svc_test(
+    name = "test",
+    srcs = ["gone.test.js"],
+    meta_team = "nobody",
+)

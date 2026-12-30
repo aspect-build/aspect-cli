@@ -1,0 +1,13 @@
+aspect.gazelle_rule_kind("foo_test", {"From": "@t//:r.bzl", "ResolveAttrs": ["srcs"]})
+
+def declare(ctx):
+    if ctx.rel != "app":
+        return
+    for name, provider, optional in [("a", "js", False), ("b", "gen", False), ("r1", "js", False), ("x", "js", True)]:
+        ctx.targets.add(
+            name = name + "_test",
+            kind = "foo_test",
+            attrs = {"srcs": [aspect.Import(id = ctx.rel + "/" + name + ".js", provider = provider, optional = optional)]},
+        )
+
+aspect.orion_extension(id = "checks", declare = declare)

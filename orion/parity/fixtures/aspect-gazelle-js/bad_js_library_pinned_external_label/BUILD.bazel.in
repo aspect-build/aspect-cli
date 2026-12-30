@@ -1,0 +1,13 @@
+# A label in another repository doesn't list this package's logo.svg.
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "bad_js_library_pinned_external_label",
+    srcs = [
+        "index.d.ts",
+        "@other//:logo.svg",
+    ],  # keep
+    assets = ["logo.svg"],
+)

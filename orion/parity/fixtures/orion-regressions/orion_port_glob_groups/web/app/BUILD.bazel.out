@@ -1,0 +1,28 @@
+# gazelle:bundle_group fixtures fixtures/**
+# gazelle:bundle_group text i18n/*.json README.txt
+# gazelle:bundle_group fixtures extra.json
+
+load("@acme_web//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "unlisted",
+    srcs = ["notes.md"],
+)
+
+bundle(
+    name = "fixtures",
+    srcs = [
+        "extra.json",
+        "fixtures/a.json",
+        "fixtures/deep/b.txt",
+    ],
+)
+
+bundle(
+    name = "text",
+    srcs = [
+        "README.txt",
+        "i18n/en.json",
+        "i18n/fr.json",
+    ],
+)

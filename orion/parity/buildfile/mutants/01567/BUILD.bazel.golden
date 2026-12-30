@@ -1,0 +1,15 @@
+load(":defs.bzl", "chk")
+
+"""Module docstring."""
+
+[chk(
+    name = "d%d" % i,
+    cmd = "true",
+    msg = "Checking d%d" % i,
+) for i in range(2)]
+
+chk(
+    name = "e",
+    cmd = "true",
+    msg = "Checking e",
+)

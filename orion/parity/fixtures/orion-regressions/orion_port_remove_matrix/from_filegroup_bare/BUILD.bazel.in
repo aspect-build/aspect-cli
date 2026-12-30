@@ -1,0 +1,6 @@
+# gazelle:map_kind filegroup my_fg //tools:fg.bzl
+
+filegroup(
+    name = "stale",
+    data = ["d.txt"],
+)

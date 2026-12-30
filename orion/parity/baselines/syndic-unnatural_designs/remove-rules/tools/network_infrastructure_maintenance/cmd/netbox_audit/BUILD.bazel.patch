@@ -1,0 +1,19 @@
+--- a/tools/network_infrastructure_maintenance/cmd/netbox_audit/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/cmd/netbox_audit/BUILD.bazel
+@@ -28,16 +28,9 @@
+ 
+ go_test(
+     name = "netbox_audit_test",
+-    size = "small",
+     srcs = [
+         "config_docs_test.go",
+         "main_test.go",
+-    ],
+-    # config_docs_test.go reads the docs as test data; they are prose that hand-copies the
+-    # policy schema, and a wrong copy fails nowhere else.
+-    data = [
+-        "CHECKS.md",
+-        "CONFIG.md",
+     ],
+     embed = [":netbox_audit_lib"],
+     deps = [

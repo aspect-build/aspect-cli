@@ -1,0 +1,18 @@
+load("@rules_buf//buf:defs.bzl", "buf_breaking_test")
+
+# gazelle:buf_breaking_against //:image.bin
+# gazelle:buf_breaking_exclude_imports false
+
+buf_breaking_test(
+    name = "buf_breaking",
+    against = "//:image.bin",
+    config = "//:buf.yaml",
+    exclude_imports = False,
+    targets = [
+        "//a:a_proto",
+        "//bad:b_proto",
+        "//broken:c_proto",
+        "//listed:l_proto",
+        "//pkg:p_proto",
+    ],
+)

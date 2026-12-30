@@ -1,0 +1,1 @@
+Resolution Error: Import "./lib/x.js" from "main.ts" resolved to multiple targets (@ts_extension_imports_precise_js//lib, @ts_extension_imports_precise_js//lib:legacy) - choose one with a "# gazelle:resolve js lib/x.js <target>" directive, which also applies to relative imports of the source file that emits lib/x.js unless they have a directive of their own

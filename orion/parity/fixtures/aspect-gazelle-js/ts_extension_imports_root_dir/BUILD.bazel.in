@@ -1,0 +1,22 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# :gen emits src/x.ts as x.js (root_dir), as x.ts does, but './x.ts' names only x.ts.
+# gazelle:generation_mode update_only
+# gazelle:js_files *.ts
+# gazelle:js_files main main.ts
+
+ts_project(
+    name = "gen",
+    srcs = ["src/x.ts"],
+    root_dir = "src",
+)
+
+ts_project(
+    name = "ts_extension_imports_root_dir",
+    srcs = ["x.ts"],
+)
+
+ts_project(
+    name = "main",
+    srcs = ["main.ts"],
+)

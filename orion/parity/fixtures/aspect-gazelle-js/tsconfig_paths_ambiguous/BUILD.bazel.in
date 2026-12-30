@@ -1,0 +1,21 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# '@lib/a' maps to lib/a.ts, which two rules list. The error names the
+# spelling an override applies to, '@lib/a', not the mapped 'lib/a'.
+# gazelle:generation_mode update_only
+# gazelle:js_files main main.ts
+
+ts_project(
+    name = "tsconfig_paths_ambiguous",
+    srcs = ["lib/a.ts"],
+)
+
+ts_project(
+    name = "lib_copy",
+    srcs = ["lib/a.ts"],
+)
+
+ts_project(
+    name = "main",
+    srcs = ["main.ts"],
+)

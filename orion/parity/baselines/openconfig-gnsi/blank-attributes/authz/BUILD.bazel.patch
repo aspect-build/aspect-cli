@@ -1,0 +1,48 @@
+--- a/authz/BUILD.bazel
++++ b/authz/BUILD.bazel
+@@ -6,12 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-proto_library(
+-    name = "authz_proto",
+-    srcs = ["authz.proto"],
+-    import_prefix = "github.com/openconfig/gnsi",
+-)
+-
+ ##############################################################################
+ # C++
+ ##############################################################################
+@@ -27,9 +21,18 @@
+     deps = [":authz_cc_proto"],
+ )
+ 
+-##############################################################################
+-# Go
+-##############################################################################
++go_library(
++    name = "authz",
++    embed = [":authz_go_proto"],
++    importpath = "github.com/openconfig/gnsi/authz",
++)
++
++proto_library(
++    name = "authz_proto",
++    srcs = ["authz.proto"],
++    import_prefix = "github.com/openconfig/gnsi",
++)
++
+ go_proto_library(
+     name = "authz_go_proto",
+     compilers = [
+@@ -38,10 +41,4 @@
+     ],
+     importpath = "github.com/openconfig/gnsi/authz",
+     proto = ":authz_proto",
+-)
+-
+-go_library(
+-    name = "authz",
+-    embed = [":authz_go_proto"],
+-    importpath = "github.com/openconfig/gnsi/authz",
+ )

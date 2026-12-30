@@ -1,0 +1,10 @@
+--- a/internal/compile/BUILD.bazel
++++ b/internal/compile/BUILD.bazel
+@@ -26,7 +26,6 @@
+ 
+ go_test(
+     name = "compile_test",
+-    size = "small",
+     srcs = [
+         "compile_test.go",
+         "stats_test.go",

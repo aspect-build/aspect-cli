@@ -1,0 +1,3 @@
+aspect-gazelle: Error running gazelle: Failed to validate dependencies for target "//app":
+
+Import "../lib/logo.svg" from "app/main.ts": //lib's kept assets don't hold logo.svg; add it to //lib's assets

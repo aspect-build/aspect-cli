@@ -1,0 +1,43 @@
+{
+  "areas": [
+    {"name": "formatter", "match": [{"source": "buildfile"}]},
+    {"name": "core", "match": [
+      {"suite": "gazelle-tests", "languages_none": ["visibility"]},
+      {"suite": "aspect-gazelle-orion"}
+    ]},
+    {"name": "visibility", "match": [
+      {"suite": "gazelle-tests", "languages_any": ["visibility"]},
+      {"tier": 2, "languages_any": ["visibility"]}
+    ]},
+    {"name": "proto", "match": [
+      {"suite": "gazelle-proto"},
+      {"tier": 2, "languages_any": ["proto"]}
+    ]},
+    {"name": "go", "match": [
+      {"suite": "gazelle-go"},
+      {"tier": 2, "languages_any": ["go"]}
+    ]},
+    {"name": "bzl_library", "match": [
+      {"suite": "skylib-bzl"},
+      {"suite": "aspect-gazelle-runner", "languages_none": ["js"]},
+      {"tier": 2, "languages_any": ["bzl"]}
+    ]},
+    {"name": "js", "match": [
+      {"suite": "aspect-gazelle-js"},
+      {"suite": "aspect-gazelle-runner"},
+      {"tier": 2, "languages_any": ["js"]}
+    ]},
+    {"name": "python", "match": [
+      {"suite": "rules_python"},
+      {"tier": 2, "languages_any": ["python"]}
+    ]},
+    {"name": "cc", "match": [
+      {"suite": "gazelle_cc"},
+      {"tier": 2, "languages_any": ["cc"]}
+    ]},
+    {"name": "kotlin", "match": [
+      {"suite": "aspect-gazelle-kotlin"},
+      {"tier": 2, "languages_any": ["kotlin"]}
+    ]}
+  ]
+}

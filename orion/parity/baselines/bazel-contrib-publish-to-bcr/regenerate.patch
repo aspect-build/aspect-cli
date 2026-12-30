@@ -1,0 +1,318 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -12,33 +12,6 @@
+     visibility = ["//:__subpackages__"],
+ )
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+-ts_project(
+-    name = "root",
+-    srcs = [
+-        "jest.setup.ts",
+-    ],
+-    allow_js = True,
+-    source_map = True,
+-    tsconfig = ":tsconfig",
+-    visibility = ["//src:__subpackages__"],
+-    deps = [
+-        ":node_modules/@jest/globals",
+-        ":node_modules/jest-extended",
+-        "//:node_modules/@types/jest",  # keep
+-    ],
+-)
+-
+-ts_config(
+-    name = "tsconfig",
+-    src = "tsconfig.json",
+-    visibility = [
+-        "//e2e:__subpackages__",
+-        "//src:__subpackages__",
+-    ],
+-)
+-
+ js_library(
+     name = "package_json",
+     srcs = ["package.json"],
+@@ -99,4 +72,24 @@
+         "//:node_modules/globals",
+         "//:node_modules/typescript-eslint",
+     ],
++)
++
++npm_link_all_packages(name = "node_modules")
++
++ts_project(
++    name = "root",
++    srcs = ["jest.setup.ts"],
++    allow_js = True,
++    source_map = True,
++    tsconfig = ":tsconfig",
++    deps = [
++        ":node_modules/@jest/globals",
++        ":node_modules/jest-extended",
++    ],
++)
++
++ts_config(
++    name = "tsconfig",
++    src = "tsconfig.json",
++    visibility = [":__subpackages__"],
+ )
+--- a/src/application/action/BUILD.bazel
++++ b/src/application/action/BUILD.bazel
+@@ -1,24 +1,6 @@
+ load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
+ load("//bazel/ts:defs.bzl", "ts_project")
+ 
+-ts_project(
+-    name = "action",
+-    srcs = [
+-        "attest.ts",
+-        "main.ts",
+-    ],
+-    allow_js = True,
+-    source_map = True,
+-    tsconfig = "//:tsconfig",
+-    deps = [
+-        "//:node_modules/@actions/attest",
+-        "//:node_modules/@actions/core",
+-        "//:node_modules/@actions/exec",
+-        "//:node_modules/@types/node",
+-        "//src/application/cli",
+-    ],
+-)
+-
+ esbuild(
+     name = "bundle",
+     srcs = [
+@@ -39,4 +21,22 @@
+     platform = "node",
+     sourcemap = "inline",
+     visibility = ["//dist/action:__pkg__"],
++)
++
++ts_project(
++    name = "action",
++    srcs = [
++        "attest.ts",
++        "main.ts",
++    ],
++    allow_js = True,
++    source_map = True,
++    tsconfig = "//:tsconfig",
++    deps = [
++        "//:node_modules/@actions/attest",
++        "//:node_modules/@actions/core",
++        "//:node_modules/@actions/exec",
++        "//:node_modules/@types/node",
++        "//src/application/cli",
++    ],
+ )
+--- a/src/application/cli/BUILD.bazel
++++ b/src/application/cli/BUILD.bazel
+@@ -3,35 +3,6 @@
+ load("//bazel/jest:defs.bzl", "jest_test")
+ load("//bazel/ts:defs.bzl", "ts_project")
+ 
+-ts_project(
+-    name = "cli",
+-    srcs = [
+-        "app.module.ts",
+-        "create-entry-command.ts",
+-        "main.ts",
+-        "providers.ts",
+-        "yargs.ts",
+-    ],
+-    allow_js = True,
+-    source_map = True,
+-    tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//e2e/cli:__pkg__",
+-        "//src/application/action:__pkg__",
+-    ],
+-    deps = [
+-        "//:node_modules/@nestjs/common",
+-        "//:node_modules/@nestjs/core",
+-        "//:node_modules/@types/node",  # keep
+-        "//:node_modules/@types/yargs",
+-        "//:node_modules/chalk",
+-        "//:node_modules/tree-node-cli",
+-        "//:node_modules/yargs",
+-        "//src/domain",
+-        "//src/infrastructure",
+-    ],
+-)
+-
+ js_binary(
+     name = "bin",
+     data = [":cli"],
+@@ -72,7 +43,39 @@
+     ],
+ )
+ 
++jest_test(
++    name = "test",
++    data = [
++        ":cli_tests",
++    ],
++)
++
+ ts_project(
++    name = "cli",
++    srcs = [
++        "app.module.ts",
++        "create-entry-command.ts",
++        "main.ts",
++        "providers.ts",
++        "yargs.ts",
++    ],
++    allow_js = True,
++    source_map = True,
++    tsconfig = "//:tsconfig",
++    deps = [
++        "//:node_modules/@nestjs/common",
++        "//:node_modules/@nestjs/core",
++        "//:node_modules/@types/node",
++        "//:node_modules/@types/yargs",
++        "//:node_modules/chalk",
++        "//:node_modules/tree-node-cli",
++        "//:node_modules/yargs",
++        "//src/domain",
++        "//src/infrastructure",
++    ],
++)
++
++ts_project(
+     name = "cli_tests",
+     testonly = True,
+     srcs = ["yargs.spec.ts"],
+@@ -81,16 +84,8 @@
+     tsconfig = "//:tsconfig",
+     deps = [
+         ":cli",
+-        "//:node_modules/@types/jest",  # keep
+         "//:node_modules/@types/yargs",
+         "//:node_modules/yargs",
+         "//src/domain",
+-    ],
+-)
+-
+-jest_test(
+-    name = "test",
+-    data = [
+-        ":cli_tests",
+     ],
+ )
+--- a/src/domain/BUILD.bazel
++++ b/src/domain/BUILD.bazel
+@@ -1,6 +1,13 @@
+ load("//bazel/jest:defs.bzl", "jest_test")
+ load("//bazel/ts:defs.bzl", "ts_project")
+ 
++jest_test(
++    name = "test",
++    data = [
++        ":domain_tests",
++    ],
++)
++
+ ts_project(
+     name = "domain",
+     srcs = [
+@@ -24,7 +31,6 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = ["//src:__subpackages__"],
+     deps = [
+         "//:node_modules/@nestjs/common",
+         "//:node_modules/@types/diff",
+@@ -67,25 +73,17 @@
+     deps = [
+         ":domain",
+         "//:node_modules/@types/diff",
+-        "//:node_modules/@types/jest",  # keep
+         "//:node_modules/@types/node",
+         "//:node_modules/@types/tar",
+         "//:node_modules/axios",
+         "//:node_modules/axios-retry",
+         "//:node_modules/diff",
+-        "//:node_modules/jest-extended",  # keep
++        "//:node_modules/jest-extended",
+         "//:node_modules/jest-mock",
+         "//:node_modules/tar",
+         "//src/infrastructure",
+         "//src/infrastructure/xzdec",
+         "//src/infrastructure/zstdec",
+         "//src/test",
+-    ],
+-)
+-
+-jest_test(
+-    name = "test",
+-    data = [
+-        ":domain_tests",
+     ],
+ )
+--- a/src/infrastructure/BUILD.bazel
++++ b/src/infrastructure/BUILD.bazel
+@@ -9,17 +9,10 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//e2e:__subpackages__",
+-        "//src:__pkg__",
+-        "//src/application:__subpackages__",
+-        "//src/domain:__subpackages__",
+-    ],
+     deps = [
+         "//:node_modules/@nestjs/common",
+         "//:node_modules/@octokit/rest",
+         "//:node_modules/@octokit/types",
+-        "//:node_modules/@types/node",  # keep
+         "//:node_modules/simple-git",
+     ],
+ )
+--- a/src/infrastructure/xzdec/BUILD.bazel
++++ b/src/infrastructure/xzdec/BUILD.bazel
+@@ -35,12 +35,7 @@
+     name = "xzdec",
+     srcs = ["xzdec.ts"],
+     allow_js = True,
+-    data = [":xzdec_wasm_gz"],
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//src:__pkg__",
+-        "//src/domain:__subpackages__",
+-    ],
+     deps = ["//:node_modules/@types/node"],
+ )
+--- a/src/infrastructure/zstdec/BUILD.bazel
++++ b/src/infrastructure/zstdec/BUILD.bazel
+@@ -6,10 +6,6 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//src:__pkg__",
+-        "//src/domain:__subpackages__",
+-    ],
+     deps = [
+         "//:node_modules/@types/node",
+         "//:node_modules/fzstd",
+--- a/src/test/BUILD.bazel
++++ b/src/test/BUILD.bazel
+@@ -9,9 +9,5 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = ["//src/domain:__pkg__"],
+-    deps = [
+-        "//:node_modules/@types/jest",  # keep
+-        "//:node_modules/@types/node",
+-    ],
++    deps = ["//:node_modules/@types/node"],
+ )

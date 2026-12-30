@@ -1,0 +1,896 @@
+--- a/py/BUILD.bazel
++++ b/py/BUILD.bazel
+@@ -93,15 +93,13 @@
+         "//py/private:py_pytest_test",
+         "//py/private:py_unittest_test",
+         "//py/private:py_unpacked_wheel",
+-        "//py/private:py_wheel",
+         "//py/private/interpreter:current_py_toolchain",
+         "//py/private/interpreter:runtime",
+         "//py/private/py_venv:defs",
+-        "@bazel_lib//lib:utils",
+-        "@rules_python//python:packaging_bzl",
+-        "@rules_python//python:pip_bzl",
+-        "@rules_python//python:py_runtime_bzl",
+-        "@rules_python//python:py_runtime_pair_bzl",
++        "@rules_python//python:packaging",
++        "@rules_python//python:pip",
++        "@rules_python//python:py_runtime",
++        "@rules_python//python:py_runtime_pair",
+     ],
+ )
+ 
+@@ -122,8 +120,6 @@
+     deps = [
+         "//py/private:scie",
+         "//py/private/toolchain:repo",
+-        "//py/private/toolchain:tools",
+-        "@bazel_lib//lib:repositories",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+     ],
+ )
+--- a/py/private/BUILD.bazel
++++ b/py/private/BUILD.bazel
+@@ -58,99 +58,91 @@
+ )
+ 
+ bzl_library(
+-    name = "py_image_layer",
+-    srcs = ["py_image_layer.bzl"],
+-    deps = [
+-        ":compression",
+-        ":providers",
+-        ":py_info",
+-        ":py_info_interop",
+-        "//py/private/py_venv:types",
+-        "//py/private/toolchain:types",
+-        "@bazel_lib//lib:transitions",
+-        "@tar.bzl//tar:mtree",
+-        "@tar.bzl//tar:tar",
+-    ],
++    name = "py_wheel",
++    deps = [":providers"],
+ )
+ 
++# keep
+ bzl_library(
+-    name = "pth",
+-    srcs = ["pth.bzl"],
++    name = "py_pytest_test",
++    srcs = ["py_pytest_test.bzl"],
+     deps = [
+-        ":py_info_interop",
+-        "@bazel_skylib//lib:paths",
++        ":py_pytest_main",
++        "//py/private/py_venv:defs",
+     ],
+ )
+ 
++# keep
+ bzl_library(
+-    name = "py_library",
+-    srcs = ["py_library.bzl"],
++    name = "py_unittest_test",
++    srcs = ["py_unittest_test.bzl"],
+     deps = [
+-        ":providers",
+-        ":pth",
+-        ":py_info",
+-        ":py_info_interop",
+-        ":py_semantics",
+-        ":py_wheel",
+-        ":transitions",
+-        "@bazel_skylib//lib:types",
+-        "@bazel_skylib//rules:common_settings",
++        ":py_library",
++        "//py/private/py_venv:defs",
+     ],
+ )
+ 
++# keep
+ bzl_library(
+-    name = "py_wheel",
+-    deps = [":providers"],
++    name = "py_info",
++    srcs = ["py_info.bzl"],
++    # PyInfo is re-exported as public API from //py:defs.bzl, so its bzl_library
++    # is public too, allowing sibling trees (e.g. //uv) to depend on it.
++    visibility = ["//visibility:public"],
+ )
+ 
+ bzl_library(
+-    name = "py_pytest_main",
+-    srcs = ["py_pytest_main.bzl"],
+-    deps = [
+-        ":py_library",
+-        "@rules_python//python:defs_bzl",
+-    ],
++    name = "compression",
++    srcs = ["compression.bzl"],
+ )
+ 
+-# keep
+ bzl_library(
+-    name = "py_pytest_test",
+-    srcs = ["py_pytest_test.bzl"],
++    name = "providers",
++    srcs = ["providers.bzl"],
++)
++
++bzl_library(
++    name = "pth",
++    srcs = ["pth.bzl"],
+     deps = [
+-        ":py_pytest_main",
+-        "//py/private/py_venv:defs",
++        ":py_info_interop",
++        "@bazel_skylib//lib:paths",
+     ],
+ )
+ 
+-# keep
+ bzl_library(
+-    name = "py_unittest_test",
+-    srcs = ["py_unittest_test.bzl"],
++    name = "py_image_layer",
++    srcs = ["py_image_layer.bzl"],
+     deps = [
+-        ":py_library",
+-        "//py/private/py_venv:defs",
++        ":compression",
++        ":providers",
++        ":py_info",
++        ":py_info_interop",
++        "//py/private/py_venv:types",
++        "//py/private/toolchain:types",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "py_semantics",
+-    srcs = ["py_semantics.bzl"],
++    name = "py_info_interop",
++    srcs = ["py_info_interop.bzl"],
+     deps = [
+-        "//py/private/toolchain:types",
+-        "@bazel_skylib//rules:common_settings",
++        ":py_info",
++        "@rules_python//python:defs",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "py_unpacked_wheel",
+-    srcs = ["py_unpacked_wheel.bzl"],
++    name = "py_library",
++    srcs = ["py_library.bzl"],
+     deps = [
++        ":providers",
+         ":pth",
+         ":py_info",
+-        ":py_library",
+-        ":py_semantics",
+-        "//py/private/toolchain:types",
+-        "@bazel_skylib//lib:paths",
++        ":py_info_interop",
++        ":transitions",
++        "@bazel_skylib//rules:common_settings",
++        "@rules_cc//cc/common:cc_info",
+     ],
+ )
+ 
+@@ -162,7 +154,9 @@
+         ":py_info",
+         ":scie",
+         "//py/private/py_venv:types",
++        "//py/private/py_venv:virtuals_resolvers",
+         "//py/private/toolchain:types",
++        "@bazel_lib//lib:paths",
+         "@bazel_skylib//rules:common_settings",
+     ],
+ )
+@@ -173,32 +167,32 @@
+     deps = [":py_pex_binary"],
+ )
+ 
+-# keep
+ bzl_library(
+-    name = "py_info",
+-    srcs = ["py_info.bzl"],
+-    # PyInfo is re-exported as public API from //py:defs.bzl, so its bzl_library
+-    # is public too, allowing sibling trees (e.g. //uv) to depend on it.
+-    visibility = ["//visibility:public"],
++    name = "py_pytest_main",
++    srcs = ["py_pytest_main.bzl"],
++    deps = [":py_library"],
+ )
+ 
+ bzl_library(
+-    name = "py_info_interop",
+-    srcs = ["py_info_interop.bzl"],
++    name = "py_semantics",
++    srcs = ["py_semantics.bzl"],
+     deps = [
+-        ":py_info",
+-        "@rules_python//python:defs_bzl",
++        "//py/private/toolchain:types",
++        "@bazel_skylib//rules:common_settings",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "compression",
+-    srcs = ["compression.bzl"],
+-)
+-
+-bzl_library(
+-    name = "providers",
+-    srcs = ["providers.bzl"],
++    name = "py_unpacked_wheel",
++    srcs = ["py_unpacked_wheel.bzl"],
++    deps = [
++        ":providers",
++        ":pth",
++        ":py_info",
++        ":py_semantics",
++        "//py/private/toolchain:types",
++        "@bazel_skylib//lib:paths",
++    ],
+ )
+ 
+ bzl_library(
+--- a/py/private/interpreter/BUILD.bazel
++++ b/py/private/interpreter/BUILD.bazel
+@@ -4,25 +4,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-bzl_library(
+-    name = "current_py_toolchain",
+-    srcs = ["current_py_toolchain.bzl"],
+-    deps = ["//py/private/toolchain:types"],
+-)
+-
+-bzl_library(
+-    name = "extension",
+-    srcs = ["extension.bzl"],
+-    deps = [
+-        ":exclude_feature_bzl",
+-        ":repository",
+-        ":sanitize",
+-        ":version_util",
+-        ":versions",
+-        "@bazel_tools//tools/build_defs/repo:http.bzl",
+-    ],
+-)
+-
+ string_flag(
+     name = "python_version",
+     build_setting_default = "",
+@@ -114,17 +95,21 @@
+ )
+ 
+ bzl_library(
+-    name = "repository",
+-    srcs = ["repository.bzl"],
+-    deps = [
+-        ":exclude_feature_bzl",  # keep
+-    ],
++    name = "current_py_toolchain",
++    srcs = ["current_py_toolchain.bzl"],
++    deps = ["//py/private/toolchain:types"],
+ )
+ 
+ bzl_library(
+-    name = "versions",
+-    srcs = ["versions.bzl"],
+-    deps = ["//uv/private/constraints/platform:defs"],
++    name = "extension",
++    srcs = ["extension.bzl"],
++    deps = [
++        ":repository",
++        ":sanitize",
++        ":version_util",
++        ":versions",
++        "@bazel_tools//tools/build_defs/repo:http.bzl",
++    ],
+ )
+ 
+ bzl_library(
+@@ -132,11 +117,17 @@
+     srcs = ["launcher.bzl"],
+     deps = [
+         "//py/private/toolchain:types",
+-        "@hermetic_launcher//launcher:lib_bzl",
++        "@hermetic_launcher//launcher:lib",
+     ],
+ )
+ 
+ bzl_library(
++    name = "repository",
++    srcs = ["repository.bzl"],
++    deps = [":exclude_feature"],
++)
++
++bzl_library(
+     name = "resolve",
+     srcs = ["resolve.bzl"],
+     deps = [":sanitize"],
+@@ -145,7 +136,7 @@
+ bzl_library(
+     name = "runtime",
+     srcs = ["runtime.bzl"],
+-    deps = ["@rules_python//python:py_runtime_info_bzl"],
++    deps = ["@rules_python//python:py_runtime_info"],
+ )
+ 
+ bzl_library(
+@@ -156,4 +147,10 @@
+ bzl_library(
+     name = "version_util",
+     srcs = ["version_util.bzl"],
++)
++
++bzl_library(
++    name = "versions",
++    srcs = ["versions.bzl"],
++    deps = ["//uv/private/constraints/platform:defs"],
+ )
+--- a/py/private/py_venv/BUILD.bazel
++++ b/py/private/py_venv/BUILD.bazel
+@@ -31,72 +31,64 @@
+ )
+ 
+ bzl_library(
+-    name = "types",
+-    srcs = ["types.bzl"],
+-    visibility = [
+-        "//py/private:__subpackages__",
+-        "//uv/private:__subpackages__",
+-    ],
+-    deps = [
+-    ],
+-)
+-
+-bzl_library(
+-    name = "venv",
+-    srcs = ["venv.bzl"],
++    name = "defs",
++    srcs = ["defs.bzl"],
+     deps = [
+-        ":toolchains_resolver",
+-        ":virtuals_resolvers",
++        ":py_venv",
++        ":py_venv_exec",
++        ":types",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "toolchains_resolver",
+-    srcs = ["toolchains_resolver.bzl"],
+-    deps = ["@bazel_lib//lib:paths"],
+-)
+-
+-bzl_library(
+-    name = "py_venv_exec",
+-    srcs = ["py_venv_exec.bzl"],
++    name = "py_venv",
++    srcs = ["py_venv.bzl"],
+     deps = [
++        ":py_venv_exec",
+         ":types",
+-        "//py/private:py_info",
++        ":venv",
+         "//py/private:py_library",
+         "//py/private:py_semantics",
+         "//py/private:transitions",
++        "//py/private/toolchain:types",
+         "@bazel_lib//lib:expand_make_vars",
+         "@bazel_lib//lib:paths",
+-        "@hermetic_launcher//launcher:lib_bzl",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "py_venv",
+-    srcs = ["py_venv.bzl"],
++    name = "py_venv_exec",
++    srcs = ["py_venv_exec.bzl"],
+     deps = [
+-        ":py_venv_exec",
+         ":types",
+-        ":venv",
+-        "//py/private:py_library",
++        "//py/private:py_info",
++        "//py/private:py_info_interop",
+         "//py/private:py_semantics",
+         "//py/private:transitions",
+-        "//py/private/toolchain:types",
+         "@bazel_lib//lib:expand_make_vars",
+-        "@bazel_lib//lib:paths",
++        "@bazel_skylib//rules:common_settings",
++        "@hermetic_launcher//launcher:lib",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "defs",
+-    srcs = ["defs.bzl"],
+-    visibility = [
+-        "//py:__subpackages__",
+-    ],
++    name = "toolchains_resolver",
++    srcs = ["toolchains_resolver.bzl"],
++    deps = ["@bazel_lib//lib:paths"],
++)
++
++bzl_library(
++    name = "types",
++    srcs = ["types.bzl"],
++)
++
++bzl_library(
++    name = "venv",
++    srcs = ["venv.bzl"],
+     deps = [
+-        ":py_venv",
+-        ":py_venv_exec",
+-        ":types",
++        ":toolchains_resolver",
++        ":virtuals_resolvers",
++        "//py/private/toolchain:types",
+     ],
+ )
+ 
+--- a/py/private/py_venv/tests/BUILD.bazel
++++ b/py/private/py_venv/tests/BUILD.bazel
+@@ -7,13 +7,6 @@
+ 
+ package(default_testonly = True)
+ 
+-bzl_library(
+-    name = "venv_tree",
+-    srcs = ["venv_tree.bzl"],
+-    visibility = ["//py/private/py_venv:__subpackages__"],
+-    deps = ["//py/private/py_venv:defs"],
+-)
+-
+ py_venv(
+     name = "venv",
+     srcs = ["main.py"],
+@@ -147,3 +140,10 @@
+ )
+ 
+ virtuals_resolvers_test_suite(name = "virtuals_resolvers_tests")
++
++bzl_library(
++    name = "venv_tree",
++    srcs = ["venv_tree.bzl"],
++    visibility = ["//py:__subpackages__"],
++    deps = ["//py/private/py_venv:defs"],
++)
+--- a/uv/private/BUILD.bazel
++++ b/uv/private/BUILD.bazel
+@@ -8,18 +8,16 @@
+ bzl_library(
+     name = "normalize_name",
+     srcs = ["normalize_name.bzl"],
+-    deps = [],
+ )
+ 
+ bzl_library(
+-    name = "parse_whl_name",
+-    srcs = ["parse_whl_name.bzl"],
+-    deps = [],
++    name = "normalize_version",
++    srcs = ["normalize_version.bzl"],
+ )
+ 
+ bzl_library(
+-    name = "normalize_version",
+-    srcs = ["normalize_version.bzl"],
++    name = "parse_whl_name",
++    srcs = ["parse_whl_name.bzl"],
+ )
+ 
+ bzl_library(
+--- a/uv/private/constraints/BUILD.bazel
++++ b/uv/private/constraints/BUILD.bazel
+@@ -3,13 +3,11 @@
+ bzl_library(
+     name = "defs",
+     srcs = ["defs.bzl"],
+-    visibility = ["//:__subpackages__"],
+-    deps = ["@bazel_skylib//lib:selects"],
++    visibility = ["//uv:__subpackages__"],
+ )
+ 
+ bzl_library(
+     name = "repository",
+     srcs = ["repository.bzl"],
+-    visibility = ["//:__subpackages__"],
+-    deps = [],
++    visibility = ["//uv:__subpackages__"],
+ )
+--- a/uv/private/constraints/platform/BUILD.bazel
++++ b/uv/private/constraints/platform/BUILD.bazel
+@@ -6,22 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-bzl_library(
+-    name = "defs",
+-    srcs = ["defs.bzl"],
+-    deps = ["@bazel_skylib//rules:common_settings"],
+-)
+-
+-bzl_library(
+-    name = "macro",
+-    srcs = ["macro.bzl"],
+-    deps = [
+-        "//uv/private/constraints:defs",
+-        "@bazel_skylib//lib:selects",
+-        "@rules_py_uv_host//:defs",
+-    ],
+-)
+-
+ # FIXME: Is there a better/worse way to do this?
+ selects.config_setting_group(
+     name = "any",
+@@ -120,4 +104,16 @@
+         "//conditions:default": ":manylinux_2_17_s390x",
+     }),
+     visibility = ["//visibility:public"],
++)
++
++bzl_library(
++    name = "defs",
++    srcs = ["defs.bzl"],
++    deps = ["@bazel_skylib//rules:common_settings"],
++)
++
++bzl_library(
++    name = "macro",
++    srcs = ["macro.bzl"],
++    deps = [":defs"],
+ )
+--- a/uv/private/constraints/python/BUILD.bazel
++++ b/uv/private/constraints/python/BUILD.bazel
+@@ -8,16 +8,16 @@
+ )
+ 
+ bzl_library(
++    name = "defs",
++    srcs = ["defs.bzl"],
++    deps = ["@bazel_skylib//rules:common_settings"],
++)
++
++bzl_library(
+     name = "macro",
+     srcs = ["macro.bzl"],
+     deps = [
++        ":defs",
+         "//uv/private/constraints:defs",
+-        "@bazel_skylib//lib:selects",
+     ],
+-)
+-
+-bzl_library(
+-    name = "defs",
+-    srcs = ["defs.bzl"],
+-    deps = ["@bazel_skylib//rules:common_settings"],
+ )
+--- a/uv/private/extension/BUILD.bazel
++++ b/uv/private/extension/BUILD.bazel
+@@ -28,6 +28,18 @@
+ )
+ 
+ bzl_library(
++    name = "dep_groups",
++    srcs = ["dep_groups.bzl"],
++    visibility = ["//uv:__subpackages__"],
++)
++
++bzl_library(
++    name = "git_utils",
++    srcs = ["git_utils.bzl"],
++    visibility = ["//uv:__subpackages__"],
++)
++
++bzl_library(
+     name = "graph_utils",
+     srcs = ["graph_utils.bzl"],
+     visibility = ["//uv:__subpackages__"],
+@@ -80,16 +92,4 @@
+         "//uv/private/toolchain:repositories",
+         "//uv/private/toolchain:versions",
+     ],
+-)
+-
+-bzl_library(
+-    name = "dep_groups",
+-    srcs = ["dep_groups.bzl"],
+-    visibility = ["//uv:__subpackages__"],
+-)
+-
+-bzl_library(
+-    name = "git_utils",
+-    srcs = ["git_utils.bzl"],
+-    visibility = ["//uv:__subpackages__"],
+ )
+--- a/uv/private/gazelle_manifest/BUILD.bazel
++++ b/uv/private/gazelle_manifest/BUILD.bazel
+@@ -6,6 +6,6 @@
+     visibility = ["//uv:__subpackages__"],
+     deps = [
+         "@bazel_lib//lib:transitions",
+-        "@rules_shell//shell:rules_bzl",
++        "@rules_shell//shell:sh_binary",
+     ],
+ )
+--- a/uv/private/host/BUILD.bazel
++++ b/uv/private/host/BUILD.bazel
+@@ -11,5 +11,4 @@
+     name = "repository",
+     srcs = ["repository.bzl"],
+     visibility = ["//uv:__subpackages__"],
+-    deps = [],
+ )
+--- a/uv/private/pep517_whl/BUILD.bazel
++++ b/uv/private/pep517_whl/BUILD.bazel
+@@ -5,16 +5,30 @@
+ ])
+ 
+ bzl_library(
+-    name = "pep517_whl",
+-    srcs = ["pep517_whl.bzl"],
++    name = "cc_layer",
++    srcs = ["cc_layer.bzl"],
+     deps = [
+-        ":common",
+-        "//py/private/toolchain:types",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc/common:cc_common",
++    ],
++)
++
++bzl_library(
++    name = "common",
++    srcs = ["common.bzl"],
++    deps = [
++        "//uv/private:source_built_wheel",
+         "@bazel_lib//lib:resource_sets",
+     ],
+ )
+ 
+ bzl_library(
++    name = "frontend",
++    srcs = ["frontend.bzl"],
++    deps = ["@rules_py_uv_host//:defs"],
++)
++
++bzl_library(
+     name = "pep517_native_whl",
+     srcs = ["pep517_native_whl.bzl"],
+     deps = [
+@@ -23,31 +37,18 @@
+         "//py/private/interpreter:versions",
+         "//py/private/toolchain:types",
+         "@bazel_lib//lib:resource_sets",
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc/common",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "cc_layer",
+-    srcs = ["cc_layer.bzl"],
+-    deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc/common",
++        "@bazel_skylib//rules:common_settings",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc/common:cc_common",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "frontend",
+-    srcs = ["frontend.bzl"],
+-    deps = ["@rules_py_uv_host//:defs"],
+-)
+-
+-bzl_library(
+-    name = "common",
+-    srcs = ["common.bzl"],
++    name = "pep517_whl",
++    srcs = ["pep517_whl.bzl"],
+     deps = [
+-        "//uv/private:source_built_wheel",
++        ":common",
++        "//py/private/toolchain:types",
+         "@bazel_lib//lib:resource_sets",
+     ],
+ )
+--- a/uv/private/pep517_whl/tests/native_dep/BUILD.bazel
++++ b/uv/private/pep517_whl/tests/native_dep/BUILD.bazel
+@@ -98,5 +98,5 @@
+     name = "defs",
+     srcs = ["defs.bzl"],
+     visibility = ["//uv:__subpackages__"],
+-    deps = ["@rules_cc//cc/common:cc_info.bzl"],
++    deps = ["@rules_cc//cc/common:cc_info"],
+ )
+--- a/uv/private/sdist_build/BUILD.bazel
++++ b/uv/private/sdist_build/BUILD.bazel
+@@ -6,6 +6,11 @@
+ ])
+ 
+ bzl_library(
++    name = "attrs",
++    srcs = ["attrs.bzl"],
++)
++
++bzl_library(
+     name = "repository",
+     srcs = ["repository.bzl"],
+     deps = [
+@@ -14,9 +19,4 @@
+         "//uv/private/extension:graph_utils",
+         "//uv/private/uv_project:build_deps",
+     ],
+-)
+-
+-bzl_library(
+-    name = "attrs",
+-    srcs = ["attrs.bzl"],
+ )
+--- a/uv/private/tomltool/BUILD.bazel
++++ b/uv/private/tomltool/BUILD.bazel
+@@ -8,7 +8,5 @@
+ bzl_library(
+     name = "toml",
+     srcs = ["toml.bzl"],
+-    deps = [
+-        "@bazel_lib//lib:repo_utils",
+-    ],
++    deps = ["@bazel_lib//lib:repo_utils"],
+ )
+--- a/uv/private/uv_hub/BUILD.bazel
++++ b/uv/private/uv_hub/BUILD.bazel
+@@ -6,14 +6,6 @@
+     "//uv/private:__subpackages__",
+ ])
+ 
+-bzl_library(
+-    name = "repository",
+-    srcs = ["repository.bzl"],
+-    deps = [
+-        "//uv/private/pprint:defs",
+-    ],
+-)
+-
+ # Snapshots of generated repository files produced by rules_py's repo rules.
+ # Acts as a regression check on the public surface those rules emit so changes
+ # show up as a reviewable diff. Each entry below documents *what* shape the
+@@ -77,4 +69,10 @@
+         # shape used by every sdist_build repo.
+         "snapshots/sdist_build.bravado_core.BUILD.bazel": "@sdist_build__rules_py__bravado_core__6_1_1//:BUILD.bazel",
+     },
++)
++
++bzl_library(
++    name = "repository",
++    srcs = ["repository.bzl"],
++    deps = ["//uv/private/pprint:defs"],
+ )
+--- a/uv/private/uv_project/tests/BUILD.bazel
++++ b/uv/private/uv_project/tests/BUILD.bazel
+@@ -6,18 +6,6 @@
+ 
+ select_gen_test_suite()
+ 
+-bzl_library(
+-    name = "self_exclusion_fixture",
+-    srcs = ["self_exclusion_fixture.bzl"],
+-    visibility = ["//uv:__subpackages__"],
+-    deps = [
+-        "//py/private/interpreter:resolve",
+-        "//uv/private/sdist_build:repository",
+-        "//uv/private/sdist_configure:defs",
+-        "//uv/private/uv_project:repository",
+-    ],
+-)
+-
+ exports_files([
+     "self_exclusion_backend/backend.py",
+     "self_exclusion_backend/pyproject.toml",
+@@ -71,4 +59,16 @@
+     args = ["direct"],
+     pyi_deps = [":self_exclusion_b_install"],
+     deps = ["@uv_project_self_exclusion_test//private/build_deps:a"],
++)
++
++bzl_library(
++    name = "self_exclusion_fixture",
++    srcs = ["self_exclusion_fixture.bzl"],
++    visibility = ["//uv:__subpackages__"],
++    deps = [
++        "//py/private/interpreter:resolve",
++        "//uv/private/sdist_build:repository",
++        "//uv/private/sdist_configure:defs",
++        "//uv/private/uv_project:repository",
++    ],
+ )
+--- a/uv/private/whl_install/BUILD.bazel
++++ b/uv/private/whl_install/BUILD.bazel
+@@ -6,33 +6,15 @@
+ ])
+ 
+ bzl_library(
+-    name = "rule",
+-    srcs = ["rule.bzl"],
+-    deps = [
+-        "//py/private:py_info",
+-        "//uv/private:source_built_wheel",
+-    ],
+-)
+-
+-bzl_library(
+     name = "defs",
+     srcs = ["defs.bzl"],
+-    deps = [],
+ )
+ 
+ bzl_library(
+-    name = "metadata",
+-    srcs = ["metadata.bzl"],
+-    deps = [],
+-)
+-
+-bzl_library(
+     name = "dist_repository",
+     srcs = ["dist_repository.bzl"],
+     deps = [
+         ":metadata",
+-        ":rule",
+-        "//uv/private:parse_whl_name",
+         "//uv/private/pprint:defs",
+         "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:utils.bzl",
+@@ -40,12 +22,34 @@
+ )
+ 
+ bzl_library(
++    name = "metadata",
++    srcs = ["metadata.bzl"],
++    deps = [
++        "//uv/private:normalize_name",
++        "//uv/private:parse_whl_name",
++    ],
++)
++
++bzl_library(
+     name = "repository",
+     srcs = ["repository.bzl"],
+     deps = [
+         "//uv/private:parse_whl_name",
++        "//uv/private/constraints:defs",
+         "//uv/private/constraints/platform:defs",
+         "//uv/private/constraints/python:defs",
+         "//uv/private/pprint:defs",
++    ],
++)
++
++bzl_library(
++    name = "rule",
++    srcs = ["rule.bzl"],
++    deps = [
++        ":metadata",
++        "//py/private:providers",
++        "//py/private:py_info",
++        "//py/private/toolchain:types",
++        "//uv/private:source_built_wheel",
+     ],
+ )

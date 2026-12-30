@@ -1,0 +1,11 @@
+# A kept rule's assets can't be removed.
+# gazelle:js_files **/*.{ts,svg}
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# keep
+ts_project(
+    name = "bad_js_library_kept_rule_assets",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],
+)

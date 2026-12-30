@@ -1,0 +1,1 @@
+aspect-gazelle: Error running gazelle: Resolution Error: Import "util" from "main.x" (x_rel) resolved to multiple targets (//a:util_lib, //b:util_lib) - this must be fixed using the "aspect:resolve" directive

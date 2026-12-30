@@ -1,0 +1,9 @@
+"""Claims sources with a malformed exclude glob, so the extension fails to load."""
+
+load("@aspect//generate/api.axl", "generate")
+
+bad_sourceglob_exclude_test = generate.language(
+    name = "bad_sourceglob_exclude_test",
+    api = 0,
+    sources = {"srcs": generate.match.globs("**/*.js", exclude = ["**/["])},
+)

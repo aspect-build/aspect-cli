@@ -1,0 +1,6 @@
+load("@my_rules//:defs.bzl", "copy_to_bin")
+
+copy_to_bin(
+    name = "all-files",
+    srcs = ["override.axl"],
+)

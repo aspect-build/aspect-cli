@@ -1,0 +1,127 @@
+--- a/proto/weir/api/v1alpha/BUILD.bazel
++++ b/proto/weir/api/v1alpha/BUILD.bazel
+@@ -5,6 +5,19 @@
+ 
+ # gazelle:go_grpc_compilers @io_bazel_rules_go//proto:go_proto,//tools/proto:connect_go
+ 
++buf_lint_test(
++    name = "apiv1alpha_proto_lint",
++    config = "//proto:buf.yaml",
++    targets = [":apiv1alpha_proto"],
++)
++
++# Read by the web client's protobuf-es generation.
++filegroup(
++    name = "protos",
++    srcs = glob(["*.proto"]),
++    visibility = ["//web/app:__pkg__"],
++)
++
+ proto_library(
+     name = "apiv1alpha_proto",
+     srcs = [
+@@ -25,12 +38,6 @@
+     ],
+ )
+ 
+-buf_lint_test(
+-    name = "apiv1alpha_proto_lint",
+-    config = "//proto:buf.yaml",
+-    targets = [":apiv1alpha_proto"],
+-)
+-
+ go_proto_library(
+     name = "apiv1alpha_go_proto",
+     compilers = [
+@@ -47,11 +54,4 @@
+     embed = [":apiv1alpha_go_proto"],
+     importpath = "github.com/weirhq/weir/proto/weir/api/v1alpha",
+     visibility = ["//visibility:public"],
+-)
+-
+-# Read by the web client's protobuf-es generation.
+-filegroup(
+-    name = "protos",
+-    srcs = glob(["*.proto"]),
+-    visibility = ["//web/app:__pkg__"],
+ )
+--- a/proto/weir/engine/v1alpha/BUILD.bazel
++++ b/proto/weir/engine/v1alpha/BUILD.bazel
+@@ -5,6 +5,18 @@
+ 
+ # gazelle:go_grpc_compilers @io_bazel_rules_go//proto:go_proto,@io_bazel_rules_go//proto:go_grpc_v2
+ 
++buf_lint_test(
++    name = "enginev1alpha_proto_lint",
++    config = "//proto:buf.yaml",
++    targets = [":enginev1alpha_proto"],
++)
++
++# Read by the engine's Cargo build script.
++exports_files(
++    ["engine.proto"],
++    visibility = ["//engine:__subpackages__"],
++)
++
+ proto_library(
+     name = "enginev1alpha_proto",
+     srcs = ["engine.proto"],
+@@ -13,12 +25,6 @@
+     deps = ["@protobuf//:duration_proto"],
+ )
+ 
+-buf_lint_test(
+-    name = "enginev1alpha_proto_lint",
+-    config = "//proto:buf.yaml",
+-    targets = [":enginev1alpha_proto"],
+-)
+-
+ go_proto_library(
+     name = "enginev1alpha_go_proto",
+     compilers = [
+@@ -35,10 +41,4 @@
+     embed = [":enginev1alpha_go_proto"],
+     importpath = "github.com/weirhq/weir/proto/weir/engine/v1alpha",
+     visibility = ["//visibility:public"],
+-)
+-
+-# Read by the engine's Cargo build script.
+-exports_files(
+-    ["engine.proto"],
+-    visibility = ["//engine:__subpackages__"],
+ )
+--- a/server/cmd/weir-server/BUILD.bazel
++++ b/server/cmd/weir-server/BUILD.bazel
+@@ -36,9 +36,5 @@
+ go_binary(
+     name = "weir-server",
+     embed = [":weir-server_lib"],
+-    # Embed the web client (webui_embed.go).
+-    gotags = ["webembed"],  # keep
+-    # No cgo, so the binary is static and runs on distroless/static.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+ )
+--- a/server/internal/version/BUILD.bazel
++++ b/server/internal/version/BUILD.bazel
+@@ -1,5 +1,7 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
++exports_files(["version.bzl"])
++
+ go_library(
+     name = "version",
+     srcs = ["version.go"],
+@@ -10,12 +12,5 @@
+ go_test(
+     name = "version_test",
+     srcs = ["version_test.go"],
+-    data = [
+-        "version.bzl",
+-        "//engine:Cargo.toml",
+-        "//engine:version.bzl",
+-    ],
+     embed = [":version"],
+ )
+-
+-exports_files(["version.bzl"])

@@ -1,0 +1,3 @@
+module(name = "probe")
+
+bazel_dep(name = "y", version = "1.0", repo_name = "foo")

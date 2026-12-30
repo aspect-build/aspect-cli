@@ -1,0 +1,11 @@
+# A `mid_rule` of each directory's `.item` files, never removed.
+
+load("./lib/common.axl", "item_attrs", "item_prepare")
+
+aspect.gazelle_rule_kind("mid_rule", {"From": "//tools:items.bzl", "MergeableAttrs": ["srcs"]})
+
+def declare(ctx):
+    if ctx.sources:
+        ctx.targets.add(name = "m", kind = "mid_rule", attrs = item_attrs(ctx, False))
+
+aspect.orion_extension(id = "mid", prepare = item_prepare, declare = declare)

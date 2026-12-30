@@ -1,0 +1,74 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+x = "\a\b\f\v\0\101\x7f\u00e9\U0001F600"
+
+go_library(
+    name =
+        "language",
+    srcs = [
+        "base.go",
+        "lang.go",
+        "lifecycle.go",
+        "update.go",
+    ],
+    importpath = "github.com/bazelbuild/bazel-gazelle/language",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//config",
+        "//repo",
+        "//resolve",
+        "//v2/label",
+        """//v2/rule""",
+    ],
+)
+
+x = (
+    # leading
+    1 +
+    2  # two
+)
+
+filegroup(
+    name = "all_files",
+    testonly = True,
+    srcs = [
+        "base.\x67o",
+        "lifecycle.go",
+        "//language/defaults:all_files",
+        "//language/go:all_files",
+        SOME[0],
+        "BUILD.bazel",
+        "lang.go",
+        "update.go",
+        "//language/bazel:all_files",
+        "//language/proto:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "go\x5fdefault_library",
+    actual = ":language",
+    visibility = ["//visibility:public"],
+)
+
+x: tuple[
+    Callable[
+        [Callable[
+            [int],
+            typing.Sequence
+        ]],
+        Label
+    ],
+    tuple[
+        struct[
+            {"a": str},
+            ...
+        ],
+        tuple[None, None, bool]
+    ]
+] = (
+    # leading
+    1 +
+    2  # two
+)

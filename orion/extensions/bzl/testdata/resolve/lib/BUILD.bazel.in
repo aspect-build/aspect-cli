@@ -1,0 +1,14 @@
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+exports_files(["util.bzl"])
+
+bzl_library(
+    name = "old",
+    srcs = ["old.bzl"],
+)
+
+bzl_library(
+    name = "util",
+    srcs = ["util.bzl"],
+    deps = ["//stale:dep"],
+)

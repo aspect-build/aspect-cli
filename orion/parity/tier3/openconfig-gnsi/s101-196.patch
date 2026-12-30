@@ -1,0 +1,5 @@
+--- /dev/null
++++ b/authz/fuzz1.proto
+@@ -0,0 +1,2 @@
++package gnsi.authz.v1;
++import "authz/authz.proto";

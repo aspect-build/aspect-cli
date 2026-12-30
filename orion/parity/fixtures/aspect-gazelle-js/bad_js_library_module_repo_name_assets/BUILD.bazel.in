@@ -1,0 +1,12 @@
+# An assets label naming this package in the main repository by its
+# repo_name still names the imported logo.svg, which the pinned srcs don't
+# list.
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "foo",
+    srcs = ["index.d.ts"],  # keep
+    assets = ["@bar//:logo.svg"],
+)

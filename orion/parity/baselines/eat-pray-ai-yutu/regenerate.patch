@@ -1,0 +1,77 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -10,23 +10,6 @@
+     #    deps = TOOLS_NOGO,
+ )
+ 
+-go_library(
+-    name = "yutu_lib",
+-    srcs = ["main.go"],
+-    importpath = "github.com/eat-pray-ai/yutu",
+-    visibility = ["//visibility:private"],
+-    deps = [
+-        "//cmd",
+-        "//cmd/resources",
+-    ],
+-)
+-
+-go_binary(
+-    name = "yutu",
+-    embed = [":yutu_lib"],
+-    visibility = ["//visibility:public"],
+-)
+-
+ go_cross_binary(
+     name = "yutu-darwin-amd64",
+     platform = "@rules_go//go/toolchain:darwin_amd64",
+@@ -61,4 +44,21 @@
+     name = "yutu-windows-arm64.exe",
+     platform = "@rules_go//go/toolchain:windows_arm64",
+     target = "yutu",
++)
++
++go_library(
++    name = "yutu_lib",
++    srcs = ["main.go"],
++    importpath = "github.com/eat-pray-ai/yutu",
++    visibility = ["//visibility:private"],
++    deps = [
++        "//cmd",
++        "//cmd/resources",
++    ],
++)
++
++go_binary(
++    name = "yutu",
++    embed = [":yutu_lib"],
++    visibility = ["//visibility:public"],
+ )
+--- a/cmd/BUILD.bazel
++++ b/cmd/BUILD.bazel
+@@ -10,14 +10,6 @@
+     ],
+     importpath = "github.com/eat-pray-ai/yutu/cmd",
+     visibility = ["//visibility:public"],
+-    x_defs = {
+-        "Version": "{STABLE_VERSION}",
+-        "Commit": "{STABLE_GIT_SHORT_SHA}",
+-        "CommitDate": "{STABLE_GIT_COMMIT_DATE}",
+-        "Os": "{STABLE_OS}",
+-        "Arch": "{STABLE_ARCH}",
+-        "Builder": "{STABLE_Builder}",
+-    },
+     deps = [
+         "//pkg",
+         "//pkg/auth",
+--- a/internal/tools/skillgen/BUILD.bazel
++++ b/internal/tools/skillgen/BUILD.bazel
+@@ -8,8 +8,8 @@
+         "types.go",
+     ],
+     embedsrcs = [
+-        "setup.md",
+         "seo-guide.md",
++        "setup.md",
+         "workflows.md",
+     ],
+     importpath = "github.com/eat-pray-ai/yutu/internal/tools/skillgen",

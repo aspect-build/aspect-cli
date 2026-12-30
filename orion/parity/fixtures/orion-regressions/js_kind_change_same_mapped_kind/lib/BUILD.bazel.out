@@ -1,0 +1,10 @@
+# ts_project and js_library map to the same kind, which may accept assets,
+# so they stay, but the tsconfig attributes of a target with no transpiled
+# sources go.
+load("//:my.bzl", "my_lib")
+
+my_lib(
+    name = "lib",
+    srcs = ["index.d.ts"],
+    assets = ["extra.css"],
+)

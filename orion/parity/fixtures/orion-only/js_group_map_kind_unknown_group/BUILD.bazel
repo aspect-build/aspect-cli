@@ -1,0 +1,1 @@
+# gazelle:map_kind ts_project:e2e e2e_test //tools:e2e.bzl

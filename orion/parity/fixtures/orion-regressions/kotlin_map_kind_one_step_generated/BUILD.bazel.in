@@ -1,0 +1,1 @@
+# gazelle:map_kind kt_jvm_library my_kt //:my.bzl

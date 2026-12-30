@@ -1,0 +1,9 @@
+--- /dev/null
++++ b/dist/cli/lib1js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "lib1js",
++    srcs = [
++        "index.ts",
++    ],  # keep
++)

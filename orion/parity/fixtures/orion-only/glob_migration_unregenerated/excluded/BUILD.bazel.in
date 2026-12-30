@@ -1,0 +1,16 @@
+# aspect:test_glob_srcs glob *.txt
+
+glob_lib(
+    name = "lib",
+    srcs = glob(["*.txt"]),
+)
+
+filegroup(
+    name = "all",
+    srcs = glob(["**"]),
+)
+
+filegroup(
+    name = "docs",
+    data = glob(["*.md"]),
+)

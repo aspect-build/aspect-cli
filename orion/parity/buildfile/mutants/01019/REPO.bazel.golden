@@ -1,0 +1,22 @@
+type R = struct[
+    {
+        "name": str,
+        "data": Sequence[int] | None,
+    },
+    ...
+]
+
+type Long = \
+    dict[str, int]
+
+go_library(
+    # keep
+    name = "cli",
+    srcs = [
+        ":cli.go",
+    ],
+    importpath = "github.com/EngFlow/gazelle_cc/index/internal/indexer/cli",
+    visibility = [
+        "//index:__subpackages__",
+    ],
+)

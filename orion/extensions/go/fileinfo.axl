@@ -1,0 +1,226 @@
+"""What the Go language reads from a file's name and decides from its build constraints, a port of Gazelle's `fileNameInfo`, `checkConstraints` and `isOSArchSpecific` (`language/go/fileinfo.go`) over the `go_file` extractor's results."""
+
+load("./paths.axl", "paths")
+load("./platforms.axl", "platforms")
+
+_EXTS = {
+    ".go": "go",
+    ".c": "c",
+    ".cc": "c",
+    ".cpp": "c",
+    ".cxx": "c",
+    ".m": "c",
+    ".mm": "c",
+    ".h": "h",
+    ".hh": "h",
+    ".hpp": "h",
+    ".hxx": "h",
+    ".s": "s",
+    ".S": "cs",
+    ".proto": "proto",
+    ".pgo": "pgo",
+}
+
+def _name_info(name: str) -> dict[str, typing.Any]:
+    """Gazelle's `fileNameInfo`: the file's kind from its extension (`go`, `c`, `h`, `s`, `cs`, `proto`, `pgo`, or `unknown`), whether it is a test, and its GOOS and GOARCH suffixes."""
+    base = paths.base(name)
+    ext = paths.ext(base)
+    kind = "unknown"
+    if not base.startswith(".") and not base.startswith("_"):
+        kind = _EXTS.get(ext, "unknown")
+    to_parse = base[:len(base) - len(ext)]
+    is_test = False
+    if to_parse.endswith("_test"):
+        is_test = kind == "go"
+        to_parse = to_parse[:-len("_test")]
+    segments = []
+    for _ in range(2):
+        i = to_parse.rfind("_")
+        if i < 0:
+            break
+        segments.append(to_parse[i + 1:])
+        to_parse = to_parse[:i]
+    goos = ""
+    goarch = ""
+    if len(segments) == 2 and platforms.is_known_os(segments[1]) and platforms.is_known_arch(segments[0]):
+        goos = segments[1]
+        goarch = segments[0]
+    elif len(segments) >= 1 and platforms.is_known_os(segments[0]):
+        goos = segments[0]
+    elif len(segments) >= 1 and platforms.is_known_arch(segments[0]):
+        goarch = segments[0]
+    return {"name": base, "kind": kind, "is_test": is_test, "goos": goos, "goarch": goarch}
+
+def _is_default_ignored_tag(tag: str) -> bool:
+    """Gazelle's `isDefaultIgnoredTag`."""
+    if tag in ["cgo", "purego", "race", "msan"] or tag.startswith("goexperiment."):
+        return True
+    if len(tag) < 5 or not tag.startswith("go"):
+        return False
+    if not tag[2].isdigit() or tag[3] != ".":
+        return False
+    return tag[4:].isdigit()
+
+def _eval(rpn: list[str] | None, check: typing.Callable, ignored: dict[str, bool]) -> bool:
+    """A postfix constraint from the extractor, each tag tested with `check`; a tag in `ignored` is satisfied negated or not."""
+    if rpn == None:
+        return True
+    stack = []
+    for t in rpn:
+        if t == "&&":
+            b = stack.pop()
+            a = stack.pop()
+            stack.append(a and b)
+        elif t == "||":
+            b = stack.pop()
+            a = stack.pop()
+            stack.append(a or b)
+        elif t.startswith("!"):
+            tag = t[1:]
+            if tag in ignored:
+                stack.append(check(tag))
+            else:
+                stack.append(not check(tag))
+        else:
+            stack.append(check(t))
+    return stack[0]
+
+def _check_constraints(tags: dict[str, bool], os: str, arch: str, name_info: dict[str, typing.Any], constraint: list[str] | None, cgo_constraint: list[str] | None) -> bool:
+    """Gazelle's `checkConstraints`: whether a file with `name_info`, its build constraint and a `#cgo` line's builds on `os` and `arch`, empty meaning any; `tags` are the generic tags, true whatever their negation in the file's constraint."""
+    os_suffix = name_info["goos"]
+    arch_suffix = name_info["goarch"]
+    if os_suffix != "" and not platforms.matches_os(os, os_suffix) or arch_suffix != "" and arch_suffix != arch:
+        return False
+
+    def check(tag):
+        if _is_default_ignored_tag(tag):
+            return True
+        if platforms.is_known_os(tag) or tag == "unix":
+            if os == "":
+                return False
+            return platforms.matches_os(os, tag)
+        if platforms.is_known_arch(tag):
+            if arch == "":
+                return False
+            return arch == tag
+        return tags.get(tag, False)
+
+    return _eval(constraint, check, tags) and _eval(cgo_constraint, check, {})
+
+def _os_arch_specific(name_info: dict[str, typing.Any], file_tags: list[str], cgo_tags: list[str]) -> tuple:
+    """Gazelle's `isOSArchSpecific`."""
+    os_specific = name_info["goos"] != ""
+    arch_specific = name_info["goarch"] != ""
+    for tag in file_tags:
+        if platforms.is_known_os(tag) or tag == "unix":
+            os_specific = True
+        elif platforms.is_known_arch(tag):
+            arch_specific = True
+    if os_specific and arch_specific:
+        return os_specific, arch_specific
+    for tag in cgo_tags:
+        if platforms.is_known_os(tag) or tag == "unix":
+            os_specific = True
+        elif platforms.is_known_arch(tag):
+            arch_specific = True
+    return os_specific, arch_specific
+
+_NOT_IN_OLD_RULES_GO = {
+    "aix": True,
+    "illumos": True,
+    "riscv64": True,
+    "aix_ppc64": True,
+    "freebsd_arm64": True,
+    "illumos_amd64": True,
+    "linux_riscv64": True,
+    "netbsd_arm64": True,
+    "openbsd_arm64": True,
+    "windows_arm": True,
+    "windows_arm64": True,
+}
+
+def _how_to_add(tags: dict[str, bool], name_info: dict[str, typing.Any], constraint: list[str] | None, constraint_tags: list[str], cgo_constraint: list[str] | None = None, cgo_tags: list[str] = [], old_rules_go: bool = False) -> typing.Any:
+    """Gazelle's `getPlatformStringsAddFunction`: how strings of a file (or of one of its `#cgo` lines) join a platform string set, for `platforms.add`. With `old_rules_go` (a rules_go before 0.23), the OSs, architectures and platforms it lacks are left out, as `rulesGoSupportsOS`, `rulesGoSupportsArch` and `rulesGoSupportsPlatform` leave them."""
+    skip = _NOT_IN_OLD_RULES_GO if old_rules_go else {}
+    os_specific, arch_specific = _os_arch_specific(name_info, constraint_tags, cgo_tags)
+    if not os_specific and not arch_specific:
+        if _check_constraints(tags, "", "", name_info, constraint, cgo_constraint):
+            return ("generic",)
+        return None
+    if os_specific and not arch_specific:
+        oss = [os for os in platforms.KNOWN_OSS if os not in skip and _check_constraints(tags, os, "", name_info, constraint, cgo_constraint)]
+        return ("os", oss) if oss else None
+    if not os_specific and arch_specific:
+        archs = [arch for arch in platforms.KNOWN_ARCHS if arch not in skip and _check_constraints(tags, "", arch, name_info, constraint, cgo_constraint)]
+        return ("arch", archs) if archs else None
+    ps = [os + "_" + arch for os, arch in platforms.KNOWN_PLATFORMS if os + "_" + arch not in skip and _check_constraints(tags, os, arch, name_info, constraint, cgo_constraint)]
+    return ("platform", ps) if ps else None
+
+def _split_quoted(s: str) -> tuple:
+    """Gazelle's `splitQuoted`: the arguments, and the error for an unclosed quote or a trailing backslash, or None."""
+    args = []
+    arg = []
+    escaped = False
+    quoted = False
+    quote = ""
+    for c in s.elems():
+        if escaped:
+            escaped = False
+        elif c == "\\":
+            escaped = True
+            continue
+        elif quote != "":
+            if c == quote:
+                quote = ""
+                continue
+        elif c == "\"" or c == "'":
+            quoted = True
+            quote = c
+            continue
+        elif c.isspace():
+            if quoted or arg:
+                quoted = False
+                args.append("".join(arg))
+                arg = []
+            continue
+        arg.append(c)
+    if quoted or arg:
+        args.append("".join(arg))
+    if quote != "":
+        return args, "unclosed quote"
+    if escaped:
+        return args, "unfinished escaping"
+    return args, None
+
+def _path_without_semver(p: str) -> str:
+    """Gazelle's `pathWithoutSemver`: `p` without its first `/vN` component for N of 2 or more, or `""`."""
+    parts = p.split("/")
+    for i in range(1, len(parts)):
+        v = parts[i]
+        if len(v) >= 2 and v[0] == "v" and v[1:].isdigit():
+            n = v[1:]
+            if n[0] == "0" or n == "1":
+                return ""
+            return "/".join(parts[:i] + parts[i + 1:])
+    return ""
+
+_SAFE = "+-.,/0123456789=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz:$@%~ "
+
+def _safe_srcdir(s: str) -> bool:
+    """Go's `safeCgoName` with spaces allowed, for `${SRCDIR}`."""
+    if s == "":
+        return False
+    for c in s.elems():
+        if ord(c) < 128 and c not in _SAFE:
+            return False
+    return True
+
+fileinfo = namespace(
+    name_info = _name_info,
+    is_default_ignored_tag = _is_default_ignored_tag,
+    check_constraints = _check_constraints,
+    how_to_add = _how_to_add,
+    split_quoted = _split_quoted,
+    path_without_semver = _path_without_semver,
+    safe_srcdir = _safe_srcdir,
+)

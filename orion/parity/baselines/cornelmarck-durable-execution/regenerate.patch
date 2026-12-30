@@ -1,0 +1,84 @@
+--- a/cmd/server/BUILD.bazel
++++ b/cmd/server/BUILD.bazel
+@@ -2,6 +2,22 @@
+ load("@rules_img//img:layer.bzl", "image_layer")
+ load("//tools:defs.bzl", "container_image")
+ 
++image_layer(
++    name = "image_layer",
++    srcs = {"/bin/server": ":server"},
++    # The image platforms are cgo-off, so this is a static binary with no runfiles.
++    include_runfiles = False,
++)
++
++container_image(
++    name = "image",
++    base = "@alpine",
++    entrypoint = ["/bin/server"],
++    exposed_ports = ["8080/tcp"],
++    layers = [":image_layer"],
++    repository = "durable-execution",
++)
++
+ go_library(
+     name = "server_lib",
+     srcs = ["main.go"],
+@@ -21,20 +37,4 @@
+     name = "server",
+     embed = [":server_lib"],
+     visibility = ["//visibility:public"],
+-)
+-
+-image_layer(
+-    name = "image_layer",
+-    srcs = {"/bin/server": ":server"},
+-    # The image platforms are cgo-off, so this is a static binary with no runfiles.
+-    include_runfiles = False,
+-)
+-
+-container_image(
+-    name = "image",
+-    base = "@alpine",
+-    entrypoint = ["/bin/server"],
+-    exposed_ports = ["8080/tcp"],
+-    layers = [":image_layer"],
+-    repository = "durable-execution",
+ )
+--- a/internal/db/BUILD.bazel
++++ b/internal/db/BUILD.bazel
+@@ -1,5 +1,11 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++filegroup(
++    name = "migrations",
++    srcs = glob(["migrations/*.sql"]),
++    visibility = ["//:__subpackages__"],
++)
++
+ go_library(
+     name = "db",
+     srcs = [
+@@ -18,23 +24,13 @@
+     ],
+ )
+ 
+-filegroup(
+-    name = "migrations",
+-    srcs = glob(["migrations/*.sql"]),
+-    visibility = ["//:__subpackages__"],
+-)
+-
+ go_test(
+     name = "db_test",
+-    size = "medium",
+     srcs = [
+         "listener_test.go",
+         "store_test.go",
+     ],
+-    # Applied via testcontainers' init scripts; needs a running Docker daemon.
+-    data = [":migrations"],
+     embed = [":db"],
+-    tags = ["requires-docker"],
+     deps = [
+         "//internal/db/gen",
+         "@com_github_jackc_pgx_v5//pgtype",

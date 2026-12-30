@@ -1,0 +1,20 @@
+load("@acme//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "configs",
+    srcs = [
+        "config.json",
+        "main.cfg",
+        "sub/extra.cfg",
+    ],
+)
+
+bundle(
+    name = "scripts",
+    srcs = [
+        "main.test.js",
+        "sub/deep.test.js",
+        "util.js",
+    ],
+    suites = ["main.test.js"],
+)

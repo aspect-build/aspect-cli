@@ -1,0 +1,28 @@
+--- a/api/stevedore/v1/BUILD.bazel
++++ b/api/stevedore/v1/BUILD.bazel
+@@ -3,6 +3,13 @@
+ load("@rules_go//go:def.bzl", "go_library")
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ 
++buf_lint_test(
++    name = "stevedorev1_proto_lint_test",
++    size = "small",
++    config = "//api:buf.yaml",
++    targets = [":stevedorev1_proto"],
++)
++
+ proto_library(
+     name = "stevedorev1_proto",
+     srcs = [
+@@ -43,11 +50,4 @@
+     embed = [":stevedorev1_go_proto"],
+     importpath = "github.com/bpalermo/stevedore/api/stevedore/v1",
+     visibility = ["//visibility:public"],
+-)
+-
+-buf_lint_test(
+-    name = "stevedorev1_proto_lint_test",
+-    size = "small",
+-    config = "//api:buf.yaml",
+-    targets = [":stevedorev1_proto"],
+ )

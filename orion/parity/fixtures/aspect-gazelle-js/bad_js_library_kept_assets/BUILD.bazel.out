@@ -1,0 +1,12 @@
+# gazelle:js_files **/*.{ts,svg}
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "bad_js_library_kept_assets",
+    srcs = ["index.ts"],
+    assets = [
+        "extra.css",  # keep
+        "logo.svg",
+    ],
+)

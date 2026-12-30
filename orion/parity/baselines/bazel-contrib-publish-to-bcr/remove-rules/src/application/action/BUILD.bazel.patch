@@ -1,0 +1,50 @@
+--- a/src/application/action/BUILD.bazel
++++ b/src/application/action/BUILD.bazel
+@@ -1,24 +1,6 @@
+ load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
+ load("//bazel/ts:defs.bzl", "ts_project")
+ 
+-ts_project(
+-    name = "action",
+-    srcs = [
+-        "attest.ts",
+-        "main.ts",
+-    ],
+-    allow_js = True,
+-    source_map = True,
+-    tsconfig = "//:tsconfig",
+-    deps = [
+-        "//:node_modules/@actions/attest",
+-        "//:node_modules/@actions/core",
+-        "//:node_modules/@actions/exec",
+-        "//:node_modules/@types/node",
+-        "//src/application/cli",
+-    ],
+-)
+-
+ esbuild(
+     name = "bundle",
+     srcs = [
+@@ -39,4 +21,22 @@
+     platform = "node",
+     sourcemap = "inline",
+     visibility = ["//dist/action:__pkg__"],
++)
++
++ts_project(
++    name = "action",
++    srcs = [
++        "attest.ts",
++        "main.ts",
++    ],
++    allow_js = True,
++    source_map = True,
++    tsconfig = "//:tsconfig",
++    deps = [
++        "//:node_modules/@actions/attest",
++        "//:node_modules/@actions/core",
++        "//:node_modules/@actions/exec",
++        "//:node_modules/@types/node",
++        "//src/application/cli",
++    ],
+ )

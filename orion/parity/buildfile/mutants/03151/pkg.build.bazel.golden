@@ -1,0 +1,21 @@
+load("@deps-test//my:rules.bzl", "x_lib")
+
+# after a one-line for
+load(
+    "@npm//:defs.bzl",  # #
+    "npm_link_all_packages",
+)
+
+for x in y:
+    pass
+
+"""Module docstring."""
+
+x_lib(
+    name = "i",
+    deps =
+        [
+            ":node_modules/typescript",
+            # c153
+        ],
+)

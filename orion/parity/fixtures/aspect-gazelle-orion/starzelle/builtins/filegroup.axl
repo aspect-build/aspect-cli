@@ -1,0 +1,23 @@
+"""An `all-files` filegroup of each directory's files with an extension, removing an existing one where there are none.
+
+The case's expected output is that of a binary whose kind table holds Gazelle's
+generic `filegroup`, which `ctx.targets.remove` deletes only when a language of
+the run declares it, so this one does.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    srcs = [s.path for s in ctx.sources.files]
+    if not srcs:
+        ctx.targets.remove("all-files")
+        return
+    ctx.targets.add("filegroup", "all-files", attrs = {"srcs": srcs})
+
+fgs = generate.language(
+    name = "fgs",
+    api = 0,
+    kinds = [generate.kind(name = "filegroup", non_empty = ["srcs"], mergeable = ["srcs"])],
+    sources = {"files": generate.match.globs("**/*.*")},
+    generate_rules = _generate_rules,
+)

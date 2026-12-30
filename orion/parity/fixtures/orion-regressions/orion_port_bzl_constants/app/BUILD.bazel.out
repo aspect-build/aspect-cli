@@ -1,0 +1,7 @@
+load("@acme//rules:owned.bzl", "owned")
+
+owned(
+    name = "owned",
+    srcs = ["main.src"],
+    owners = ["web-team"],
+)

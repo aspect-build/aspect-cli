@@ -1,0 +1,13 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# No glob collects the package's build file, but `# keep` adds it explicitly.
+# gazelle:js_files everything **/*
+
+ts_project(
+    name = "everything",
+    srcs = ["k.ts"],
+    assets = [
+        "BUILD.bazel",  # keep
+        "data.yml",
+    ],
+)

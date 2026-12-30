@@ -1,0 +1,12 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "a",
+    srcs = ["a.go"],
+    importpath = "example.com/m/a",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_example_dep//sub",
+        "@com_example_old//sub:go_default_library",
+    ],
+)

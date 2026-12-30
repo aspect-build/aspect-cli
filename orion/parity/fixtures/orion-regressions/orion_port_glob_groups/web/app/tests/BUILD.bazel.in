@@ -1,0 +1,6 @@
+load("@acme_web//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "text",
+    srcs = ["old.json"],
+)

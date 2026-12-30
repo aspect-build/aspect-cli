@@ -1,0 +1,17 @@
+load("@acme//rules:bundle.bzl", "bundle")
+
+# gazelle:bundle_shards 3
+# gazelle:bundle_tags first tag
+# gazelle:bundle_tags second
+# gazelle:bundle_strict True
+
+bundle(
+    name = "bundle",
+    srcs = ["a.src"],
+    shards = 3,
+    strict = False,
+    tags = [
+        "first tag",
+        "second",
+    ],
+)

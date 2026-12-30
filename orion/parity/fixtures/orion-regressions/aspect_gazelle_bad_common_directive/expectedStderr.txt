@@ -1,0 +1,1 @@
+aspect-gazelle: expected two arguments (gazelle:alias_kind alias_kind underlying_kind), got [//:]

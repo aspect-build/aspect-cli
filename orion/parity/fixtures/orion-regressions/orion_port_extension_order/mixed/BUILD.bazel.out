@@ -1,0 +1,26 @@
+# gazelle:item_tier gold
+
+load("//tools:items.bzl", "alpha_rule", "mid_rule", "zeta_rule")
+
+mid_rule(
+    name = "m",
+    srcs = ["three.item"],
+)
+
+genrule(
+    name = "hand",
+    outs = ["hand.txt"],
+    cmd = "touch $@",
+)
+
+zeta_rule(
+    name = "z",
+    srcs = ["three.item"],
+    tier = "gold",
+)
+
+alpha_rule(
+    name = "a",
+    srcs = ["three.item"],
+    tier = "gold",
+)

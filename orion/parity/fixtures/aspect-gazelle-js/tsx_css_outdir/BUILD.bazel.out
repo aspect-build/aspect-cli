@@ -1,0 +1,36 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_project")
+
+# gazelle:generation_mode update_only
+
+ts_project(
+    name = "tsx_css_outdir",
+    srcs = [
+        "main.tsx",
+        "sub/lib.tsx",
+    ],
+    assets = [
+        "images/logo.webp",
+        "logo.png",
+        "styles.css",
+        "sub/css/lib.css",
+        "sub/images/icon.gif",
+        "sub/lib-logo.png",
+    ],
+    out_dir = "dist",
+    tsconfig = ":tsconfig",
+)
+
+ts_project(
+    name = "tsx_css_outdir_tests",
+    testonly = True,
+    srcs = ["main.spec.tsx"],
+    out_dir = "dist",
+    tsconfig = ":tsconfig",
+    deps = [":tsx_css_outdir"],
+)
+
+ts_config(
+    name = "tsconfig",
+    src = "tsconfig.json",
+    visibility = [":__subpackages__"],
+)

@@ -1,0 +1,24 @@
+--- a/uv/private/sdist_build/BUILD.bazel
++++ b/uv/private/sdist_build/BUILD.bazel
+@@ -6,6 +6,11 @@
+ ])
+ 
+ bzl_library(
++    name = "attrs",
++    srcs = ["attrs.bzl"],
++)
++
++bzl_library(
+     name = "repository",
+     srcs = ["repository.bzl"],
+     deps = [
+@@ -14,9 +19,4 @@
+         "//uv/private/extension:graph_utils",
+         "//uv/private/uv_project:build_deps",
+     ],
+-)
+-
+-bzl_library(
+-    name = "attrs",
+-    srcs = ["attrs.bzl"],
+ )

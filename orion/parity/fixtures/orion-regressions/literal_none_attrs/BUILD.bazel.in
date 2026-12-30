@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+# gazelle:prefix example.com/x
+
+go_library(
+    name = "x",
+    srcs = None,
+)  # keep
+
+go_test(
+    name = "x_test",
+    library = None,
+)  # keep
+
+go_test(
+    name = "y_test",
+    embed = None,
+    library = ":x",
+)  # keep

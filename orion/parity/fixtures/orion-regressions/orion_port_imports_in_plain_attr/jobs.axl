@@ -1,0 +1,24 @@
+"""A `tool` in `lib` providing `cmd` import `run`, and a `job` named `all` in `new` and `old` whose `tasks`, which the kind merges but does not resolve, and `next`, which it neither merges nor resolves, import it."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel == "lib":
+        ctx.targets.add("tool", "run", provides = [generate.Symbol("cmd", "run")])
+    if ctx.rel in ["new", "old"]:
+        ctx.targets.add("job", "all", attrs = {"tasks": [generate.Import("cmd", "run", optional = True)], "next": [generate.Import("cmd", "run", optional = True)]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+jobs = generate.language(
+    name = "jobs",
+    api = 0,
+    kinds = [
+        generate.kind(name = "tool", loaded_from = "@t//:r.bzl"),
+        generate.kind(name = "job", loaded_from = "@t//:r.bzl", mergeable = ["tasks"]),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

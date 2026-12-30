@@ -1,0 +1,37 @@
+--- a/xds/internal/mcpe2e/BUILD.bazel
++++ b/xds/internal/mcpe2e/BUILD.bazel
+@@ -2,33 +2,10 @@
+ 
+ # Envoy and Grafana's MCP server, the release binaries MODULE.bazel pins, for
+ # the host's architecture. Loopback only: no network, no privilege.
++
+ go_test(
+     name = "mcpe2e_test",
+-    size = "medium",
+     srcs = ["mcpe2e_test.go"],
+-    data = select({
+-        # keep
+-        "@platforms//cpu:aarch64": [
+-            "@envoy_linux_arm64//file",
+-            "@mcp_grafana_linux_arm64//:mcp-grafana",
+-        ],
+-        "//conditions:default": [
+-            "@envoy_linux_amd64//file",
+-            "@mcp_grafana_linux_amd64//:mcp-grafana",
+-        ],
+-    }),
+-    env = select({
+-        # keep
+-        "@platforms//cpu:aarch64": {
+-            "ENVOY": "$(rlocationpath @envoy_linux_arm64//file)",
+-            "MCP_GRAFANA": "$(rlocationpath @mcp_grafana_linux_arm64//:mcp-grafana)",
+-        },
+-        "//conditions:default": {
+-            "ENVOY": "$(rlocationpath @envoy_linux_amd64//file)",
+-            "MCP_GRAFANA": "$(rlocationpath @mcp_grafana_linux_amd64//:mcp-grafana)",
+-        },
+-    }),
+-    target_compatible_with = ["@platforms//os:linux"],
+     deps = [
+         "//common/sockettest",
+         "//xds/internal/cds",

@@ -70,7 +70,7 @@ def _client(responses, calls, pauses = None, **kwargs):
         signature = kwargs.pop("signature", "https://ci/build/7"),
         pause = lambda ms: recorded.append(ms),
         new_id = lambda: "ev-1",
-        **kwargs
+        **kwargs,
     )
 
 def _test_parse_endpoint(ctx):

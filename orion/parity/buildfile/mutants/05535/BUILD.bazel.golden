@@ -1,0 +1,37 @@
+# Test: js_tsconfig_ignore for a specific group should be inherited by child packages.
+# The {dirname}_custom group has composite ignored (set in the parent BUILD file).
+# The child_custom ts_project should not have composite set.
+
+ts_project(
+    name = "child_custom",
+    testonly =  # #
+        True,  # c290
+    srcs = select(
+        # c319
+        # keep
+        {
+            "//conditions:default": [
+                "main.custom.ts",
+            ],
+            "//:debug": [
+                "main.custom.ts",  # c424
+            ],
+        },
+    ),
+    tsconfig =
+        "//:tsconfig_lib",
+    deps =
+        select({
+            "//:debug": ["//:node_modules/tslib"],
+            "//conditions:default": ["//:node_modules/tslib"],
+        }),
+)
+
+def k() -> None:
+    pass
+
+for x in y:
+    pass
+
+# after a one-line for
+# after a one-line def

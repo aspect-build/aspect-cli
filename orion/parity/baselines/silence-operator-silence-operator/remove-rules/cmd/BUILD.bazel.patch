@@ -1,0 +1,20 @@
+--- a/cmd/BUILD.bazel
++++ b/cmd/BUILD.bazel
+@@ -17,6 +17,8 @@
+ 
+ package(default_package_metadata = ["//:package_metadata"])
+ 
++license_check()
++
+ go_library(
+     name = "cmd_lib",
+     srcs = [
+@@ -52,8 +54,6 @@
+     embed = [":cmd_lib"],
+     visibility = ["//visibility:public"],
+ )
+-
+-license_check()
+ 
+ go_test(
+     name = "cmd_test",

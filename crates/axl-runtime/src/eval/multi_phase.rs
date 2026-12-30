@@ -366,6 +366,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 .filter(move |u| match u.kind {
                     UseKind::Task => !this.skips(r#mod, &u.label),
                     UseKind::Feature => true,
+                    UseKind::GenerateLanguage => false,
                 })
                 .map(move |u| (r#mod, u.path.clone()))
         };

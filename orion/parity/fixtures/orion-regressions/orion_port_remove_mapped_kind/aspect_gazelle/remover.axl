@@ -1,0 +1,24 @@
+# Removes the rule named `stale`, of the `map_kind` target of `lint_test`.
+
+aspect.gazelle_rule_kind("lint_test", {
+    "From": "@acme_lint//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+def declare(ctx):
+    d = ctx.rel
+    if d in ["generated", "existing", "alone", "chained", "replaced", "to_filegroup", "to_filegroup_mapped", "to_alias", "intermediate", "through_filegroup", "from_filegroup", "from_alias"]:
+        ctx.targets.remove("stale")
+    elif d == "by_kind":
+        ctx.targets.remove("stale", "lint_test")
+    if d == "generated":
+        ctx.targets.add(name = "fresh", kind = "lint_test", attrs = {"srcs": ["b.txt"]})
+    if d == "replaced":
+        ctx.targets.add(name = "stale", kind = "lint_test", attrs = {"srcs": ["b.txt"]})
+
+aspect.orion_extension(
+    id = "remover",
+    prepare = lambda _: aspect.PrepareResult(sources = []),
+    declare = declare,
+)

@@ -1,0 +1,33 @@
+--- a/cmd/splitterctl/cmd/BUILD.bazel
++++ b/cmd/splitterctl/cmd/BUILD.bazel
+@@ -2,10 +2,17 @@
+ 
+ go_library(
+     name = "cmd",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "domains.go",
++        "join.go",
++        "operations.go",
++        "placements.go",
++        "raft.go",
++        "root.go",
++        "services.go",
++        "tenants.go",
++        "util.go",
++    ],
+     importpath = "go.atoms.co/splitter/cmd/splitterctl/cmd",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -27,7 +34,7 @@
+ 
+ go_test(
+     name = "cmd_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["domains_test.go"],
+     embed = [":cmd"],
+     deps = [
+         "//pkg/model",

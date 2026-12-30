@@ -1,0 +1,3 @@
+# A py_* target whose only non-empty attribute left after generation is
+# `imports` is removed, like one with nothing left at all.
+workspace(name = "python-remove-imports-only")

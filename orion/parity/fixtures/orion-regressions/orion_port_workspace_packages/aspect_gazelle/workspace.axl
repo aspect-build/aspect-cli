@@ -1,0 +1,66 @@
+# A `workspace_package` in each package with a package.json, providing its package
+# name, with `deps` on the packages it depends on through a `workspace:` version. At
+# the root, a `workspace_set` whose `members` lists two fixed entries and then the
+# package of each path `workspace.yaml` lists, a path with no package left out.
+
+aspect.gazelle_rule_kind("workspace_package", {
+    "From": "//tools:workspace.bzl",
+    "NonEmptyAttrs": ["package_json"],
+    "MergeableAttrs": ["package_json"],
+    "ResolveAttrs": ["deps"],
+})
+
+aspect.gazelle_rule_kind("workspace_set", {
+    "From": "//tools:workspace.bzl",
+    "ResolveAttrs": ["members"],
+})
+
+MANIFEST = "package.json"
+WORKSPACE = "workspace.yaml"
+PROVIDER = "npm_workspace"
+
+def prepare(ctx):
+    return aspect.PrepareResult(
+        sources = [aspect.SourceFiles(MANIFEST), aspect.SourceFiles(WORKSPACE)],
+        queries = {
+            "name": aspect.JsonQuery(filter = MANIFEST, query = ".name"),
+            "dependencies": aspect.JsonQuery(filter = MANIFEST, query = ".dependencies"),
+            "dev_deps": aspect.JsonQuery(filter = MANIFEST, query = ".devDependencies"),
+            "packages": aspect.YamlQuery(filter = WORKSPACE, query = ".packages[]"),
+        },
+    )
+
+def linked_deps(results):
+    if not results or not results[0]:
+        return []
+    return [name for name, version in results[0].items() if version.startswith("workspace:")]
+
+def declare(ctx):
+    for src in ctx.sources:
+        if src.path == MANIFEST:
+            deps = linked_deps(src.query_results["dependencies"]) + linked_deps(src.query_results["dev_deps"])
+            ctx.targets.add(
+                name = "pkg",
+                kind = "workspace_package",
+                attrs = {
+                    "package_json": MANIFEST,
+                    "deps": [aspect.Import(id = d, provider = PROVIDER) for d in deps],
+                },
+                symbols = [
+                    aspect.Symbol(id = src.query_results["name"][0], provider = PROVIDER),
+                    aspect.Symbol(id = "dir:" + ctx.rel, provider = PROVIDER),
+                ],
+            )
+        elif src.path == WORKSPACE:
+            ctx.targets.add(
+                name = "all",
+                kind = "workspace_set",
+                attrs = {
+                    "members": [WORKSPACE, "//tools:workspace_base"] + [
+                        aspect.Import(id = "dir:" + p, provider = PROVIDER, optional = True)
+                        for p in src.query_results["packages"]
+                    ],
+                },
+            )
+
+aspect.orion_extension(id = "workspace_packages", prepare = prepare, declare = declare)

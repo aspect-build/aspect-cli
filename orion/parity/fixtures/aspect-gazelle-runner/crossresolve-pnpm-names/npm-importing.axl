@@ -1,0 +1,45 @@
+"""An `x_lib` per `package.json`, importable by the package's name, depending on its `workspace:*` dependencies by name and on the `typescript` npm package."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+LANG = "pkg-aligning-deps"
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.package_json:
+        return
+    doc = ctx.sources.package_json[0].extracted.package_json.value or {}
+    name = doc.get("name")
+    dependencies = doc.get("dependencies") or {}
+    workspace = [dep for dep, version in dependencies.items() if version.startswith("workspace:*")]
+    ctx.targets.add(
+        "x_lib",
+        "i",
+        attrs = {
+            "deps": [generate.Import(LANG, dep, src = "%s:a" % ctx.rel) for dep in workspace] + [generate.Import("js", "typescript")],
+        },
+        provides = [generate.Symbol(LANG, name)] if name != None else [],
+    )
+
+def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> generate.Indexed | None:
+    """An existing `x_lib` of a directory that is only indexed, importable by its `package.json` name."""
+    if rule.kind != "x_lib":
+        return None
+    result = ctx.extract("package_json", paths.join(ctx.rel, "package.json"))
+    name = (result.value or {}).get("name") if result != None else None
+    return generate.Indexed(imports = [generate.ImportSpec(LANG, name)] if name != None else [])
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+pkg_aligning_deps = generate.language(
+    name = "pkg_aligning_deps",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    sources = {"package_json": generate.match.files("package.json")},
+    extract = {"package_json": generate.extract.jsonc(filter = "package.json")},
+    generate_rules = _generate_rules,
+    imports = _imports,
+    resolve = _resolve,
+)

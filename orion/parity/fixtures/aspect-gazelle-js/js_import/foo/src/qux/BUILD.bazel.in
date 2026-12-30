@@ -1,0 +1,3 @@
+# A local declaration adds to the inherited one, so this target depends on
+# both //foo:l10n_yaml and plain/theme.yml.
+# gazelle:js_import ../../../plain/theme.yml

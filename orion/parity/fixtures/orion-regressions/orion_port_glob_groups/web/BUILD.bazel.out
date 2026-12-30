@@ -1,0 +1,10 @@
+load("@acme_web//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "all_manifests",
+    srcs = [
+        "//web/libs/core:manifest",
+        "//web/libs/ui:manifest",
+    ],
+    visibility = ["//visibility:public"],
+)

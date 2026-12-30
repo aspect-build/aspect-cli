@@ -1,0 +1,15 @@
+--- a/internal/linter/BUILD.bazel
++++ b/internal/linter/BUILD.bazel
+@@ -18,12 +18,6 @@
+     name = "linter_test",
+     srcs = ["linter_test.go"],
+     embed = [":linter"],
+-    race = select({
+-        "//:darwin_arm64": "on",
+-        "//:linux_amd64": "on",
+-        # TODO: Error in fail: race instrumentation can't be enabled when cgo is disabled. Check that pure is not set to "off" and a C/C++ toolchain is configured.
+-        "//:windows_amd64": "off",
+-    }),
+     deps = [
+         "//internal/config",
+         "//internal/debug",

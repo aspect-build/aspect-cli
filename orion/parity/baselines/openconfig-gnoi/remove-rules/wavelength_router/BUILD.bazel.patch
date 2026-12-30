@@ -1,0 +1,30 @@
+--- a/wavelength_router/BUILD.bazel
++++ b/wavelength_router/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "wavelength_router_proto",
+-    srcs = ["wavelength_router.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "wavelength_router_cc_proto",
+     deps = [":wavelength_router_proto"],
+@@ -40,6 +33,13 @@
+     srcs = [":wavelength_router_proto"],
+     grpc_only = True,
+     deps = [":wavelength_router_cc_proto"],
++)
++
++proto_library(
++    name = "wavelength_router_proto",
++    srcs = ["wavelength_router.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = ["//types:types_proto"],
+ )
+ 
+ go_proto_library(

@@ -1,0 +1,11 @@
+# An assets label with a non-ASCII name still names the imported é.svg, which
+# the pinned srcs don't list.
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "bad_js_library_nonascii_label_assets",
+    srcs = ["index.d.ts"],  # keep
+    assets = [":é.svg"],
+)

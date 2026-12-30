@@ -1,0 +1,5 @@
+# gazelle:libs disabled
+
+load("@t//:r.bzl", "lib")
+
+lib(name = "lib")

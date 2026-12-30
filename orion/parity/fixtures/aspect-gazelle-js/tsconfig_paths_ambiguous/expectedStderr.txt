@@ -1,0 +1,1 @@
+Resolution Error: Import "@lib/a" from "main.ts" resolved to multiple targets (@tsconfig_paths_ambiguous, @tsconfig_paths_ambiguous//:lib_copy) - choose one with a "# gazelle:resolve js @lib/a <target>" directive

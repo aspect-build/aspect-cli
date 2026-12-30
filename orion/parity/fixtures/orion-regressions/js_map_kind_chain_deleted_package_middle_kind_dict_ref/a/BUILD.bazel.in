@@ -1,0 +1,9 @@
+load("//:my.bzl", "my_ts")
+load("//:my2.bzl", "my_ts2")
+
+RULES = {"ts": my_ts}
+
+my_ts2(
+    name = "a",
+    srcs = ["lib.ts"],
+)

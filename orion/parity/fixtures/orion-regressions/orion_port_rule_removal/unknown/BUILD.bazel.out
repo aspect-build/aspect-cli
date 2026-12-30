@@ -1,0 +1,6 @@
+load("//tools:macros.bzl", "some_macro")
+
+some_macro(
+    name = "stale",
+    srcs = ["a.txt"],
+)

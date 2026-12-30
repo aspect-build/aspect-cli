@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+exports_files(["star.svg"])
+
+ts_project(
+    name = "widgets",
+    srcs = ["widget.ts"],
+)

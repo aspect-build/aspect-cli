@@ -1,0 +1,8 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# Pinned srcs with nothing to take: the empty assets is dropped.
+
+js_library(
+    name = "pinned_empty",
+    srcs = ["index.d.ts"],  # keep
+)

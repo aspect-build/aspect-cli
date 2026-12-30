@@ -1,0 +1,33 @@
+# Removes a rule named `stale` in some directories, by name alone or by name and
+# kind, and in others removes a rule and adds one of the same name.
+
+aspect.gazelle_rule_kind("lint_test", {
+    "From": "@acme_lint//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+aspect.gazelle_rule_kind("lint_marker", {
+    "From": "@acme_lint//:defs.bzl",
+    "MergeableAttrs": [],
+    "ResolveAttrs": [],
+})
+
+def declare(ctx):
+    d = ctx.rel
+    if d in ["unknown", "declared", "kept", "mapped"]:
+        ctx.targets.remove("stale")
+    elif d == "other_kind":
+        ctx.targets.remove("stale", "lint_test")
+    elif d == "readd":
+        ctx.targets.remove("lint")
+        ctx.targets.add(name = "lint", kind = "lint_test", attrs = {"srcs": ["a.txt"]})
+    elif d == "fresh":
+        ctx.targets.remove("lint")
+        ctx.targets.add(name = "lint", kind = "lint_marker", attrs = {})
+
+aspect.orion_extension(
+    id = "rule_removal",
+    prepare = lambda _: aspect.PrepareResult(sources = []),
+    declare = declare,
+)

@@ -1,0 +1,9 @@
+bazel_dep(name = "rules\215_go", version = "\x30.59.0")  #
+bazel_dep(name = "rules_p\xb8roto", version = "7.1.0")
+
+bazel_dep(
+    # TODO: x
+    name = "bazel_skylib",
+    version = "1.8.2",
+    dev_dependency = True,  # TODO: x
+)

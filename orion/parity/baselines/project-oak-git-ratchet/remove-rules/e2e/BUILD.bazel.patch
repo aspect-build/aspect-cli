@@ -1,0 +1,13 @@
+--- a/e2e/BUILD.bazel
++++ b/e2e/BUILD.bazel
+@@ -17,10 +17,6 @@
+ go_test(
+     name = "e2e_test",
+     srcs = ["e2e_test.go"],
+-    data = [
+-        "//:git-ratchet",
+-        "//cosign",
+-    ],
+     deps = [
+         "//internal/note",
+         "@com_github_transparency_dev_formats//note",

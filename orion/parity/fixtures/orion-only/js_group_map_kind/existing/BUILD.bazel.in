@@ -1,0 +1,14 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+ts_project(
+    name = "existing",
+    srcs = ["e.ts"],
+)
+
+jest_test(
+    name = "existing_tests",
+    size = "small",
+    testonly = True,
+    srcs = ["e.spec.ts"],
+)

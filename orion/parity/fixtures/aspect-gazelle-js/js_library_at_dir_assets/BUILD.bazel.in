@@ -1,0 +1,15 @@
+# Pinned srcs that list @icons/logo.svg, a file in an @-named directory, can
+# take it.
+# gazelle:generation_mode update_only
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "js_library_at_dir_assets",
+    srcs = [
+        "index.d.ts",
+        "@icons/logo.svg",
+    ],  # keep
+    assets = ["@icons/logo.svg"],
+)

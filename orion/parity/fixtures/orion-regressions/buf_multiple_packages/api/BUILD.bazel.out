@@ -1,0 +1,12 @@
+load("@rules_buf//buf:defs.bzl", "buf_breaking_test")
+
+buf_breaking_test(
+    name = "buf_breaking",
+    against = "//:image.bin",
+    config = "//api:buf.yaml",
+    targets = [
+        "//api/bar/v1:bar_v1_proto",
+        "//api/foo/v1:foo_v1_proto",
+        "@buf_deps_api//mixed:mixed_proto",
+    ],
+)

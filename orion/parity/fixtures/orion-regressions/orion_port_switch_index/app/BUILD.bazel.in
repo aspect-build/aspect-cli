@@ -1,0 +1,2 @@
+# gazelle:apps enabled
+# gazelle:resolve pkgname ext //ext:lib

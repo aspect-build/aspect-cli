@@ -1,0 +1,1 @@
+aspect-gazelle: Error running gazelle: Source rule generation error: target "b" in "//b" has no transpiled sources and resolves to a js_library, which has no "assets" attribute, and gazelle can't remove its "assets" because they are kept or not a plain list; move them into "srcs" marked # keep, or remove them

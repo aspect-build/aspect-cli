@@ -1,0 +1,16 @@
+load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+# gazelle:proto disable
+
+proto_library(
+    name = "model_proto",
+    srcs = ["model.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "model_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":model_proto"],
+)

@@ -1,0 +1,10 @@
+load("@acme_lint//:markers.bzl", "marker_set")
+
+marker_set(
+    name = "markers",
+    tags = ["manual"],
+)
+
+marker_set(
+    name = "custom",
+)

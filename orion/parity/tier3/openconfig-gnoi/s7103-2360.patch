@@ -1,0 +1,10 @@
+--- a/os/os.proto
++++ b/os/os.proto
+@@ -14,6 +14,7 @@
+ // limitations under the License.
+ 
+ syntax = "proto3";
++import "os/os.proto";
+ 
+ package gnoi.os;
+ 

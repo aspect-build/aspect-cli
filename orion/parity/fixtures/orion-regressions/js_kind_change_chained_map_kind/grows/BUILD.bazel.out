@@ -1,0 +1,12 @@
+load("//:my2.bzl", "my_ts2")
+
+# index.ts was added, so this js_library becomes a ts_project, mapped to the
+# end of the chain.
+
+my_ts2(
+    name = "grows",
+    srcs = [
+        "index.d.ts",
+        "index.ts",
+    ],
+)

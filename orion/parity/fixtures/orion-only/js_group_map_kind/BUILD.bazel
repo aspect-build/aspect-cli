@@ -1,0 +1,3 @@
+# Every package's tests group is a jest_test, a macro that compiles and runs
+# the tests; the libraries stay ts_project.
+# gazelle:map_kind ts_project:{dirname}_tests jest_test //tools:jest.bzl

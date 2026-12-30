@@ -1,0 +1,16 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# The mapping was added: the existing ts_project of the tests group becomes a
+# jest_test.
+
+ts_project(
+    name = "added",
+    srcs = ["lib.ts"],
+)
+
+ts_project(
+    name = "added_tests",
+    testonly = True,
+    srcs = ["lib.spec.ts"],
+    deps = [":added"],
+)

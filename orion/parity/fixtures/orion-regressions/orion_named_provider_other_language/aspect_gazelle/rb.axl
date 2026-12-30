@@ -1,0 +1,12 @@
+aspect.gazelle_rule_kind("use", {"From": "@t//:r.bzl", "ResolveAttrs": ["dep"]})
+
+def declare(ctx):
+    if ctx.rel == "b":
+        ctx.add_symbol(id = "t", provider_type = "x", label = aspect.Label(pkg = "c", name = "lib"))
+    if ctx.rel == "e":
+        ctx.add_symbol(id = "u", provider_type = "x", label = aspect.Label(pkg = "d", name = "lib"))
+    if ctx.rel == "n":
+        ctx.targets.add(name = "use_t", kind = "use", attrs = {"dep": aspect.Import(id = "t", provider = "x")})
+        ctx.targets.add(name = "use_u", kind = "use", attrs = {"dep": aspect.Import(id = "u", provider = "x")})
+
+aspect.orion_extension(id = "rb", declare = declare)

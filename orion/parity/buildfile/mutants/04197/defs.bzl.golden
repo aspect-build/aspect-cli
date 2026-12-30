@@ -1,0 +1,43 @@
+load("//internal:common.bzl", "repository_config_input_path")
+
+def repository_config_inputs(importpaths):
+    """Finds the repository records that can affect each import prefix.
+
+    Args:
+        importpaths: Iterable of declared Go module paths (strings), in the
+            same order as the repository records written to WORKSPACE.
+            _go_repository_config_impl passes the keys of ctx.attr.repo_names.
+
+    Returns:
+        dict[str, list[int]]: each slash-delimited prefix of a declared module
+        or its versionless alias maps to the zero-based indices of its matching
+        records. The indices are in input order, as required by
+        repo.NewRemoteCache's versionless alias precedence. A record matches
+        if its module or alias is an ancestor or descendant of the prefix.
+        Ancestors may provide an import; descendants may become a more specific
+        provider or need access to an internal package.
+
+        For ["example.com/lib", "example.com/lib/sub", "example.com/other"],
+        both "example.com/lib" and "example.com/lib/sub" map to [0, 1], while
+        "example.com/other" maps to [2]. go_repository watches the nearest
+        indexed prefix of each import or visibility prefix reported by Gazelle.
+    """
+    ancestors = {}  # keep
+    inputs = {}
+    for index, importpath in enumerate(importpaths):
+        for module_path in _module_paths(importpath):
+            ancestors.setdefault(module_path, {})[index] = None
+            for prefix in _import_path_prefixes(module_path):
+                inputs.setdefault(prefix, {})[index] = None  # inline
+
+    # inputs already includes descendants. Parents must be visited first to
+    # inherit ancestors, which can also change the matching Go repository.
+    for prefix in sorted(inputs):
+        parent, sep, _ = prefix.rpartition("/")
+        parent_indices = ancestors.get(parent) if sep else None  # keep
+        if parent_indices:
+            ancestors.setdefault(prefix, {}).update(parent_indices)
+            inputs[prefix].update(parent_indices)
+
+    # RemoteCache resolves versionless aliases in WORKSPACE order.
+    return {prefix: sorted(indices) for prefix, indices in inputs.items()}

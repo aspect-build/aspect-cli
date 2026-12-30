@@ -1,0 +1,10 @@
+--- a/vulkan/BUILD
++++ b/vulkan/BUILD
+@@ -20,7 +20,6 @@
+     deps = [
+         ":providers",
+         ":toolchains",
+-        "//vulkan/private:bzl_lib",
+         "//vulkan/private:glsl",
+         "//vulkan/private:hlsl",
+         "//vulkan/private:install",

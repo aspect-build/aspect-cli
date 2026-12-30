@@ -1,0 +1,10 @@
+# Adds an `x_app`, a kind no extension registers, in `fresh` and `existing`.
+
+def declare(ctx):
+    if ctx.rel in ["fresh", "existing"]:
+        ctx.targets.add(name = "app", kind = "x_app", attrs = {
+            "srcs": ["main.js"],
+            "entry": "main.js",
+        })
+
+aspect.orion_extension(id = "apps", declare = declare)

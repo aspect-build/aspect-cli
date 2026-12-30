@@ -1,0 +1,17 @@
+--- a/examples/py/foo.py
++++ /dev/null
+@@ -1,5 +0,0 @@
+-"""Example module for Python."""
+-
+-
+-def add(a: int, b: int) -> int:
+-    return a + b
+--- a/examples/py/tests/test_foo.py
++++ b/examples/py/tests/test_foo.py
+@@ -1,6 +1,5 @@
+ """Unit tests for example module."""
+ 
+-from foo import add
+ 
+ 
+ def test_add() -> None:

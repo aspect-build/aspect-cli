@@ -1,0 +1,5 @@
+--- a/bazel/toolchains/BUILD.bazel
++++ b/bazel/toolchains/BUILD.bazel
+@@ -1,1 +1,2 @@
++# aspect:resolve fuzz!
+ "Locally declared toolchains resolving to tools managed in this repo"

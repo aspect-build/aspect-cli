@@ -1,0 +1,8 @@
+--- a/uv/private/host/BUILD.bazel
++++ b/uv/private/host/BUILD.bazel
+@@ -11,5 +11,4 @@
+     name = "repository",
+     srcs = ["repository.bzl"],
+     visibility = ["//uv:__subpackages__"],
+-    deps = [],
+ )

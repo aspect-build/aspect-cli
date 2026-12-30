@@ -1,0 +1,28 @@
+--- a/python/temporal_agent_kit/nexus_agent_adapter/BUILD.bazel
++++ b/python/temporal_agent_kit/nexus_agent_adapter/BUILD.bazel
+@@ -2,6 +2,13 @@
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
+ py_library(
++    name = "__init__",
++    srcs = ["__init__.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++)
++
++py_library(
+     name = "handler",
+     srcs = ["handler.py"],
+     imports = ["../.."],
+@@ -26,11 +33,4 @@
+         "//python/temporal_agent_kit/web:client",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-py_library(
+-    name = "__init__",
+-    srcs = ["__init__.py"],
+-    imports = ["../.."],
+-    visibility = ["//python:__subpackages__"],
+ )

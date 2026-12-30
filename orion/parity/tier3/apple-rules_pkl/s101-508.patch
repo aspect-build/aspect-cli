@@ -1,0 +1,4 @@
+--- /dev/null
++++ b/pkl/private/org/pkl_lang/bazel/ünïcode.bzl
+@@ -0,0 +1,1 @@
++load("//pkl/private:providers.bzl", "fuzz")

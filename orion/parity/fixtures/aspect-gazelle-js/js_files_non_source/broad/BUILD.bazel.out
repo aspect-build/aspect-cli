@@ -1,0 +1,15 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# A glob is taken at face value: `**/*` collects every walked file except the
+# package's build file. Use `gazelle:exclude` to opt other files out (see
+# ../broad_exclude), or `# keep` to add the build file (see ../broad_keep).
+# gazelle:js_files everything **/*
+
+ts_project(
+    name = "everything",
+    srcs = ["b.ts"],
+    assets = [
+        "data.yml",
+        "defs.bzl",
+    ],
+)

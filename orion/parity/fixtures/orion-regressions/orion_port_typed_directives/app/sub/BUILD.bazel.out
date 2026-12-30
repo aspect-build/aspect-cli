@@ -1,0 +1,9 @@
+load("@acme//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "bundle",
+    srcs = ["c.src"],
+    shards = 3,
+    strict = True,
+    tags = ["only one"],
+)

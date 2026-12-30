@@ -24,6 +24,9 @@ rust_library(
         "//crates/axl-types",
         "//crates/bazel",
         "//crates/fswatch",
+        "//crates/orion-axl",
+        "//crates/orion-core",
+        "//crates/orion-extract",
         "@crates//allocative",
         "@crates//anyhow",
         "@crates//base64",
@@ -71,6 +74,7 @@ rust_library(
         "@crates//starlark_map",
         "@crates//syntect",
         "@crates//tar",
+        "@crates//tempfile",
         "@crates//thiserror",
         "@crates//tokio",
         "@crates//tokio-stream",
@@ -108,7 +112,13 @@ rust_test(
     },
     deps = [
         "@crates//rcgen",
-        "@crates//tempfile",
         "@crates//vt100",
     ],
+)
+
+# Every .axl file of the crate, which bazel-starlark's round-trip test parses.
+filegroup(
+    name = "axl_files",
+    srcs = glob(["**/*.axl"]),
+    visibility = ["//crates/bazel-starlark:__pkg__"],
 )

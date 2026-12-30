@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "attr_line",
+    # keep
+    srcs = ["a.ts"],
+    assets = ["logo.svg"],
+)

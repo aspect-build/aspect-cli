@@ -64,6 +64,9 @@ signal-hook-registry = "1"
 backtrace = "0.3"
 
 [dev-dependencies]
+flate2 = "1.1.2"
+tar = "0.4.44"
+tempfile = "3"
 bytes = "1.10.1"
 regex = "1.11.3"
 ring = "0.17.14"

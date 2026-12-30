@@ -1,0 +1,34 @@
+"""A `bundle` of each directory's `.src` files with three typed directives: `generate.directive.int`, `generate.directive.lines` and a `generate.directive.bool` with `true_values`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.src:
+        return
+    ctx.targets.add("bundle", "bundle", attrs = {
+        "srcs": [s.path for s in ctx.sources.src],
+        "shards": ctx.config.bundle_shards,
+        "tags": ctx.config.bundle_tags,
+        "strict": ctx.config.bundle_strict,
+    })
+
+bundles = generate.language(
+    name = "bundles",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "bundle",
+            loaded_from = "@acme//rules:bundle.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs", "shards", "tags", "strict"],
+        ),
+    ],
+    directives = {
+        "bundle_shards": generate.directive.int(default = 1, gazelle_prefix = True),
+        "bundle_tags": generate.directive.lines(default = ["default"], gazelle_prefix = True),
+        # aspect-gazelle's bool property: true for `true` alone, so `True` is false.
+        "bundle_strict": generate.directive.bool(default = False, gazelle_prefix = True, true_values = ["true"]),
+    },
+    sources = {"src": generate.match.extensions(".src")},
+    generate_rules = _generate,
+)

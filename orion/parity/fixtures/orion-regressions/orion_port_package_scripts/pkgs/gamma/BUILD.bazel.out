@@ -1,0 +1,23 @@
+load("//tools:lint.bzl", "lint_test")
+load("//tools:report.bzl", "report_bundle")
+
+lint_test(
+    name = "gamma_check",
+    srcs = ["package.json"],
+    config = "strict.json",
+    data = [
+        ":package.json",
+        "//tools:lint_rules",
+    ],
+    fix = False,
+)
+
+report_bundle(
+    name = "report",
+    env = {
+        "MODE": "full",
+        "PACKAGE": "@demo/report",
+    },
+    extra_env = {
+    },
+)

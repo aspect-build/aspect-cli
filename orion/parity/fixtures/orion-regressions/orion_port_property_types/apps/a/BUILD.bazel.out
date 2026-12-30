@@ -1,0 +1,18 @@
+load("//tools:app.bzl", "app_unit")
+
+# gazelle:app_jobs 8
+# gazelle:app_extra //lib:x
+# gazelle:app_extra //lib:y
+
+app_unit(
+    name = "unit",
+    srcs = ["main.src"],
+    config = "//apps/a:config",
+    extra = [
+        "//lib:x",
+        "//lib:y",
+    ],
+    jobs = 8,
+    mode = "release",
+    strict = False,
+)

@@ -1,0 +1,13 @@
+load("@acme_rules//:defs.bzl", "x_files")
+
+x_files(
+    name = "texts",
+    srcs = [
+        "a.txt",
+        "sub/b.txt",
+    ],
+    by_name = {
+        "first": "a.txt",
+    },
+    main = "a.txt",
+)

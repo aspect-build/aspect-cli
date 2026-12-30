@@ -1,0 +1,6 @@
+{
+  "name": "@demo/report",
+  "scripts": {
+    "lint": "lint-tool -c strict.json"
+  }
+}

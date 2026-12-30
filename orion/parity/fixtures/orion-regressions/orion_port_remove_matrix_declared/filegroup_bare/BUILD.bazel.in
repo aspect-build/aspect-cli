@@ -1,0 +1,4 @@
+filegroup(
+    name = "stale",
+    data = ["d.txt"],
+)

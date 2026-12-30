@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "paths": {
+      "@b/*": ["./b/*"],
+      "@exact": ["./c/exact.ts"],
+      "@exactjs": ["./d/other.js"],
+      "@e/*": ["./e/*"]
+    }
+  }
+}

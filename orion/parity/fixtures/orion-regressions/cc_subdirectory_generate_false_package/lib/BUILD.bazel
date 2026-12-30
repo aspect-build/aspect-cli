@@ -1,0 +1,5 @@
+# gazelle:cc_group subdirectory
+# gazelle:cc_group_subdirectory_test tests
+# gazelle:cc_generate false
+# gazelle:cc_parsing_errors warn
+# gazelle:python_generation_mode file

@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+
+py_library(
+    name = "python-remove-imports-only",
+    srcs = ["__init__.py"],
+)
+
+py_library(
+    name = "imports_only_library",
+    srcs = ["missing.py"],
+    imports = ["."],
+)
+
+py_binary(
+    name = "imports_only_binary",
+    srcs = ["missing_bin.py"],
+    imports = ["."],
+)

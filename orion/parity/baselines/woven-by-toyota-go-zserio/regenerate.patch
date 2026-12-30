@@ -1,0 +1,129 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -32,19 +32,6 @@
+     lint_warnings = ["all"],
+ )
+ 
+-go_library(
+-    name = "go-zserio",
+-    srcs = [
+-        "doc.go",
+-        "iface.go",
+-        "marshal.go",
+-        "packing_context_node.go",
+-    ],
+-    importpath = "github.com/woven-planet/go-zserio",
+-    visibility = ["//visibility:public"],
+-    deps = ["//zstream"],
+-)
+-
+ # This is to ensure that common CLI tools are added to the PATH when using direnv.
+ bazel_env(
+     name = "bazel_env",
+@@ -64,4 +51,17 @@
+         "java": "$(JAVA)",
+         "python": "$(PYTHON3)",
+     },
++)
++
++go_library(
++    name = "go-zserio",
++    srcs = [
++        "doc.go",
++        "iface.go",
++        "marshal.go",
++        "packing_context_node.go",
++    ],
++    importpath = "github.com/woven-planet/go-zserio",
++    visibility = ["//visibility:public"],
++    deps = ["//zstream"],
+ )
+--- a/internal/generator/BUILD.bazel
++++ b/internal/generator/BUILD.bazel
+@@ -54,11 +54,7 @@
+ go_test(
+     name = "generator_test",
+     srcs = ["gen_test.go"],
+-    data = ["//testdata:examples"],
+     embed = [":generator"],
+-    env = {
+-        "TEST_ZSERIO_EXAMPLES": "$(rootpaths //testdata:examples)",
+-    },
+     deps = [
+         "//internal/ast",
+         "//internal/model",
+--- a/internal/model/BUILD.bazel
++++ b/internal/model/BUILD.bazel
+@@ -23,11 +23,7 @@
+         "model_test.go",
+         "transform_test.go",
+     ],
+-    data = ["//testdata:examples"],
+     embed = [":model"],
+-    env = {
+-        "TEST_ZSERIO_EXAMPLES": "$(rootpaths //testdata:examples)",
+-    },
+     deps = [
+         "//internal/ast",
+         "@com_github_google_go_cmp//cmp",
+--- a/internal/parser/BUILD.bazel
++++ b/internal/parser/BUILD.bazel
+@@ -3,23 +3,6 @@
+ load("@rules_go//go:def.bzl", "go_library")
+ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+ 
+-go_library(
+-    name = "parser",
+-    srcs = [
+-        "constants.go",
+-        "zserio_lexer.go",
+-        "zserio_parser.go",
+-        "zserioparser_base_visitor.go",
+-        "zserioparser_listener.go",
+-        "zserioparser_visitor.go",
+-    ],
+-    importpath = "github.com/woven-planet/go-zserio/internal/parser",
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        "@com_github_antlr_antlr4_runtime_go_antlr_v4//:antlr",
+-    ],
+-)
+-
+ # FIXME @aignas 2022-02-14: Currently the antlr rules does not allow us to do a
+ # diff_test easily and the only way to test that the output files are fresh is
+ # to have an ensure_unchanged check in our github actions.
+@@ -77,4 +60,19 @@
+         "@platforms//os:windows": [],
+         "//conditions:default": ["@platforms//:incompatible"],
+     }),
++)
++
++go_library(
++    name = "parser",
++    srcs = [
++        "constants.go",
++        "zserio_lexer.go",
++        "zserio_parser.go",
++        "zserioparser_base_visitor.go",
++        "zserioparser_listener.go",
++        "zserioparser_visitor.go",
++    ],
++    importpath = "github.com/woven-planet/go-zserio/internal/parser",
++    visibility = ["//:__subpackages__"],
++    deps = ["@com_github_antlr_antlr4_runtime_go_antlr_v4//:antlr"],
+ )
+--- a/test/reference/BUILD.bazel
++++ b/test/reference/BUILD.bazel
+@@ -11,12 +11,6 @@
+ go_test(
+     name = "reference_test",
+     srcs = ["reference_test.go"],
+-    data = [
+-        ":testdata",
+-    ],
+-    env = {
+-        "TESTDATA_BIN": "$(rootpath :testdata)",
+-    },
+     deps = [
+         "//:go-zserio",
+         "//testdata/reference_modules:go_core_instantiations",

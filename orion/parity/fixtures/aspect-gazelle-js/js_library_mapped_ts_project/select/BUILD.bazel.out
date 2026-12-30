@@ -1,0 +1,15 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# Pinned srcs whose list part names logo.svg can take it, whatever the
+# select() adds.
+# gazelle:js_files **/*.ts
+
+load("//:my.bzl", "my_ts_project")
+
+js_library(
+    name = "select",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ] + select({"//conditions:default": []}),  # keep
+)

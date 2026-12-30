@@ -1,0 +1,9 @@
+--- a/internal/flagutil/BUILD.bazel
++++ b/internal/flagutil/BUILD.bazel
+@@ -18,5 +18,5 @@
+     name = "flagutil",
+     srcs = ["flagutil.go"],
+     importpath = "github.com/google/google-tlog-witness/internal/flagutil",
+-    visibility = ["//tools:__subpackages__"],
++    visibility = ["//:__subpackages__"],
+ )

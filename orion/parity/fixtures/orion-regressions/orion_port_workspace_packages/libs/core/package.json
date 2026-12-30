@@ -1,0 +1,7 @@
+{
+  "name": "@demo/core",
+  "dependencies": {
+    "@demo/util": "workspace:*",
+    "left-pad": "^1.3.0"
+  }
+}

@@ -1,0 +1,19 @@
+load("//tools:entry.bzl", "entry_point")
+load("//tools:lint.bzl", "lint_test")
+
+entry_point(
+    name = "entry",
+    main = "lib/main.js",
+    visibility = ["//visibility:public"],
+)
+
+lint_test(
+    name = "epsilon_check",
+    srcs = ["package.json"],
+    config = "strict.json",
+    data = [
+        ":package.json",
+        "//tools:lint_rules",
+    ],
+    fix = False,
+)

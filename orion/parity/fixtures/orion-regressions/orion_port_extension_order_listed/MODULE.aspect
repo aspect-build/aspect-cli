@@ -1,0 +1,9 @@
+use_generate_language("alpha.axl", "alpha")
+use_generate_language("mid.axl", "mid")
+use_generate_language("zeta.axl", "zeta")
+
+generate_language_order([
+    "zeta",
+    "alpha",
+    "mid",
+])

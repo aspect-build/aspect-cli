@@ -1,0 +1,10 @@
+# logo.svg was added, so this gazelle-owned js_library gains it in its srcs.
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "gains_asset",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],
+)

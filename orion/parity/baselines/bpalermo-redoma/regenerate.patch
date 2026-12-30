@@ -1,0 +1,314 @@
+--- a/api/redoma/relay/v1/BUILD.bazel
++++ b/api/redoma/relay/v1/BUILD.bazel
+@@ -3,6 +3,21 @@
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ load("//bazel:protoc.bzl", "resolved_protoc")
+ 
++# relay.proto's descriptors with their comments (proto_library's own
++# descriptor set has none): //api/redoma/relay/v1:relay_test checks from it
++# that every element is documented.
++genrule(
++    name = "relay_source_info",
++    srcs = ["relay.proto"],
++    outs = ["relay_source_info.binpb"],
++    cmd = "$(execpath :protoc) --include_source_info --descriptor_set_out=$@ --proto_path=api $(execpath relay.proto)",
++    tools = [":protoc"],
++)
++
++# The protoc proto_library runs (the prebuilt one, .bazelrc), not
++# @protobuf//:protoc, which is always built from source.
++resolved_protoc(name = "protoc")
++
+ proto_library(
+     name = "relayv1_proto",
+     srcs = ["relay.proto"],
+@@ -34,9 +49,7 @@
+         "doc_test.go",
+         "wire_test.go",
+     ],
+-    data = glob(["testdata/**"]) + [
+-        ":relay_source_info",  # keep
+-    ],
++    data = glob(["testdata/**"]),
+     deps = [
+         ":relay",
+         "@org_golang_google_protobuf//proto",
+@@ -45,18 +58,3 @@
+         "@org_golang_google_protobuf//types/descriptorpb",
+     ],
+ )
+-
+-# relay.proto's descriptors with their comments (proto_library's own
+-# descriptor set has none): //api/redoma/relay/v1:relay_test checks from it
+-# that every element is documented.
+-genrule(
+-    name = "relay_source_info",
+-    srcs = ["relay.proto"],
+-    outs = ["relay_source_info.binpb"],
+-    cmd = "$(execpath :protoc) --include_source_info --descriptor_set_out=$@ --proto_path=api $(execpath relay.proto)",
+-    tools = [":protoc"],
+-)
+-
+-# The protoc proto_library runs (the prebuilt one, .bazelrc), not
+-# @protobuf//:protoc, which is always built from source.
+-resolved_protoc(name = "protoc")
+--- a/common/version/BUILD.bazel
++++ b/common/version/BUILD.bazel
+@@ -5,10 +5,6 @@
+     srcs = ["version.go"],
+     importpath = "github.com/bpalermo/redoma/common/version",
+     visibility = ["//visibility:public"],
+-    # Every binary linking this package gets the version of the commit it is
+-    # built from. Stamping is on by default (.bazelrc), so a binary links
+-    # again on every commit; nothing else rebuilds.
+-    x_defs = {"Version": "{STABLE_GIT_VERSION}"},
+ )
+ 
+ go_test(
+--- a/ocihook/BUILD.bazel
++++ b/ocihook/BUILD.bazel
+@@ -1,5 +1,13 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# The hook definitions installed into /usr/share/containers/oci/hooks.d, and
++# the containers.conf drop-in that keeps Podman reading that directory
++# (AGENTS.md, "The OCI hook").
++exports_files(glob([
++    "hooks.d/*.json",
++    "containers.conf.d/*.conf",
++]))
++
+ go_library(
+     name = "ocihook",
+     srcs = ["command.go"],
+@@ -13,14 +21,6 @@
+     ],
+ )
+ 
+-# The hook definitions installed into /usr/share/containers/oci/hooks.d, and
+-# the containers.conf drop-in that keeps Podman reading that directory
+-# (AGENTS.md, "The OCI hook").
+-exports_files(glob([
+-    "hooks.d/*.json",
+-    "containers.conf.d/*.conf",
+-]))
+-
+ go_test(
+     name = "ocihook_test",
+     srcs = [
+@@ -28,10 +28,6 @@
+         "hooksd_test.go",
+         "serviceids_test.go",
+     ],
+-    data = glob([
+-        "hooks.d/*.json",
+-        "containers.conf.d/*.conf",
+-    ]),
+     embed = [":ocihook"],
+     deps = [
+         "//common/allowlist",
+--- a/ocihook/internal/hook/BUILD.bazel
++++ b/ocihook/internal/hook/BUILD.bazel
+@@ -32,14 +32,7 @@
+         "process_test.go",
+         "upstream_test.go",
+     ],
+-    # The sources, which TestSpecKeysCoverWhatIsRead scans for the keys read.
+-    data = glob(
+-        [
+-            "testdata/**",
+-            "*.go",
+-        ],
+-        exclude = ["*_test.go"],
+-    ),
++    data = glob(["testdata/**"]),
+     embed = [":hook"],
+     deps = [
+         "//common/pidfd",
+--- a/redoma/BUILD.bazel
++++ b/redoma/BUILD.bazel
+@@ -1,5 +1,8 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++# The settings file the package installs as its conffile.
++exports_files(["redoma.conf"])
++
+ go_library(
+     name = "redoma_lib",
+     srcs = ["main.go"],
+@@ -19,21 +22,15 @@
+ go_binary(
+     name = "redoma",
+     embed = [":redoma_lib"],
+-    # Pure Go: one static binary, cross-built for every platform.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+     name = "redoma_test",
+     srcs = ["main_test.go"],
+-    data = ["redoma.conf"],
+     embed = [":redoma_lib"],
+     deps = [
+         "//common/config",
+         "//common/version",
+     ],
+ )
+-
+-# The settings file the package installs as its conffile.
+-exports_files(["redoma.conf"])
+--- a/relay/BUILD.bazel
++++ b/relay/BUILD.bazel
+@@ -1,5 +1,8 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# The unit the binary is installed with (AGENTS.md, "redoma-relay").
++exports_files(["redoma-relay.service"])
++
+ go_library(
+     name = "relay",
+     srcs = ["command.go"],
+@@ -20,17 +23,12 @@
+     ],
+ )
+ 
+-# The unit the binary is installed with (AGENTS.md, "redoma-relay").
+-exports_files(["redoma-relay.service"])
+-
+ go_test(
+     name = "relay_test",
+     srcs = [
+         "command_test.go",
+         "unit_test.go",
+     ],
+-    # unit_test.go reads the unit's syscall filter.
+-    data = ["redoma-relay.service"],
+     embed = [":relay"],
+     deps = ["//common/sockettest"],
+ )
+--- a/shim/BUILD.bazel
++++ b/shim/BUILD.bazel
+@@ -21,10 +21,7 @@
+ 
+ go_binary(
+     name = "shim",
+-    basename = "redoma-shim",
+     embed = [":shim_lib"],
+-    # Pure Go: one static binary, the runtime image's entrypoint.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+ )
+ 
+--- a/shim/internal/shim/BUILD.bazel
++++ b/shim/internal/shim/BUILD.bazel
+@@ -21,16 +21,7 @@
+ go_test(
+     name = "shim_test",
+     srcs = ["shim_test.go"],
+-    # The real MCP server (redoma-shim mcp), and a claude that drives it.
+-    data = [
+-        "//shim",
+-        "//shim/internal/fakeclaude",
+-    ],
+     embed = [":shim"],
+-    env = {
+-        "REDOMA_SHIM": "$(rootpath //shim)",
+-        "FAKECLAUDE": "$(rootpath //shim/internal/fakeclaude)",
+-    },
+     deps = [
+         "//api/redoma/relay/v1:relay",
+         "//common/reliable",
+--- a/xds/BUILD.bazel
++++ b/xds/BUILD.bazel
+@@ -1,5 +1,13 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# The units `redoma xds` and `redoma mcp-upstream` are installed with.
++exports_files([
++    "redoma-mcp-token@.path",
++    "redoma-mcp-token@.service",
++    "redoma-mcp@.service",
++    "redoma-xds.service",
++])
++
+ go_library(
+     name = "xds",
+     srcs = [
+@@ -32,24 +40,11 @@
+     ],
+ )
+ 
+-# The units `redoma xds` and `redoma mcp-upstream` are installed with.
+-exports_files([
+-    "redoma-mcp-token@.path",
+-    "redoma-mcp-token@.service",
+-    "redoma-mcp@.service",
+-    "redoma-xds.service",
+-])
+-
+ go_test(
+     name = "xds_test",
+     srcs = [
+         "command_test.go",
+         "upstream_test.go",
+-    ],
+-    data = [
+-        "redoma-mcp-token@.path",
+-        "redoma-mcp-token@.service",
+-        "redoma-mcp@.service",
+     ],
+     embed = [":xds"],
+     deps = [
+--- a/xds/internal/lds/BUILD.bazel
++++ b/xds/internal/lds/BUILD.bazel
+@@ -57,11 +57,7 @@
+         "mcp_test.go",
+         "relay_test.go",
+     ],
+-    data = glob(["testdata/**"]) + [
+-        # bootstrap_test.go: the examples the docs point at.
+-        "//examples:anthropic-key.yaml",
+-        "//examples:envoy.yaml",
+-    ],
++    data = glob(["testdata/**"]),
+     embed = [":lds"],
+     deps = [
+         "//xds/internal/egress",
+--- a/xds/internal/mcpe2e/BUILD.bazel
++++ b/xds/internal/mcpe2e/BUILD.bazel
+@@ -2,33 +2,10 @@
+ 
+ # Envoy and Grafana's MCP server, the release binaries MODULE.bazel pins, for
+ # the host's architecture. Loopback only: no network, no privilege.
++
+ go_test(
+     name = "mcpe2e_test",
+-    size = "medium",
+     srcs = ["mcpe2e_test.go"],
+-    data = select({
+-        # keep
+-        "@platforms//cpu:aarch64": [
+-            "@envoy_linux_arm64//file",
+-            "@mcp_grafana_linux_arm64//:mcp-grafana",
+-        ],
+-        "//conditions:default": [
+-            "@envoy_linux_amd64//file",
+-            "@mcp_grafana_linux_amd64//:mcp-grafana",
+-        ],
+-    }),
+-    env = select({
+-        # keep
+-        "@platforms//cpu:aarch64": {
+-            "ENVOY": "$(rlocationpath @envoy_linux_arm64//file)",
+-            "MCP_GRAFANA": "$(rlocationpath @mcp_grafana_linux_arm64//:mcp-grafana)",
+-        },
+-        "//conditions:default": {
+-            "ENVOY": "$(rlocationpath @envoy_linux_amd64//file)",
+-            "MCP_GRAFANA": "$(rlocationpath @mcp_grafana_linux_amd64//:mcp-grafana)",
+-        },
+-    }),
+-    target_compatible_with = ["@platforms//os:linux"],
+     deps = [
+         "//common/sockettest",
+         "//xds/internal/cds",

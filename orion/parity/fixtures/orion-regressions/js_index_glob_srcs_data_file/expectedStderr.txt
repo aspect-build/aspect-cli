@@ -1,0 +1,3 @@
+aspect-gazelle: Error running gazelle: Failed to validate dependencies for target "//app":
+
+Import "../lib/data.json" from "app/main.ts": //lib's srcs glob(...) doesn't hold data.json; make it match data.json

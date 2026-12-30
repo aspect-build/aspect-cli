@@ -1,0 +1,8 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "caf\303\251",
+    srcs = ["foo.py"],
+    imports = [".."],
+    visibility = ["//proj:__subpackages__"],
+)

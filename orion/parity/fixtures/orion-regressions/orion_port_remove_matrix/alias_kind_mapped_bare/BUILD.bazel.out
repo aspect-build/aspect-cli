@@ -1,0 +1,10 @@
+load("//tools:lint.bzl", "my_lint_test")
+load("//tools:wrap.bzl", "my_wrap")
+
+# gazelle:map_kind lint_test my_lint_test //tools:lint.bzl
+# gazelle:alias_kind my_wrap my_lint_test
+
+my_lint_test(
+    name = "other",
+    srcs = ["b.txt"],
+)

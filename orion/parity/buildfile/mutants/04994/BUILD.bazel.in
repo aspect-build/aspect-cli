@@ -1,0 +1,24 @@
+﻿call(
+    1,
+    *ARGS,
+    **KWARGS
+)
+for x in y: pass   
+# after a one-line for
+# See ../all
+# -----------------------------------------------------------------------
+
+# 1: 'resolve' directive
+# gazelle:resolve js js fs :directive-resolve
+
+# 4: package name (listed in pnpm-lock.yaml)
+npm_link_all_packages(# #
+name = """node_modules""")
+x = (
+    # leading
+    1 +
+# TODO: x
+    2  # two
+)
+
+# #

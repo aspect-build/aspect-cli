@@ -1,0 +1,1 @@
+gazelle: %WORKSPACEPATH%/a/BUILD.bazel: unknown symbol "unknown_symbol" loaded from @rules_proto//proto:defs.bzl

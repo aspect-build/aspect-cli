@@ -1,0 +1,26 @@
+[
+    genrule(
+        # note
+        name = "s%d" % n,
+        outs = ["s%d.txt" % n] + glob([
+            "*.txt",
+        ]),
+        cmd = "echo 'dying by %d' >&2; kill -%d $$$$" % (
+            # TODO: x
+            n,
+            n,
+        ),
+    )
+    for n in [
+        5,
+        6,
+        9,
+        10,
+        11,
+        24,  # c5
+        30,
+        31,
+    ]  # note
+]
+
+x = a.b.c(d).e[f]

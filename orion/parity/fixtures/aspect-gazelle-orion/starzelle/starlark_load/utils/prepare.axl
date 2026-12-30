@@ -1,0 +1,6 @@
+"""The source groups: every file with an extension."""
+
+load("@aspect//generate/api.axl", "generate")
+load("./identity.axl", "identity")
+
+sources = identity({"files": generate.match.globs("**/*.*")})

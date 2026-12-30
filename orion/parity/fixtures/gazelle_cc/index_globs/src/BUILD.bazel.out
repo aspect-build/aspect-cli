@@ -1,0 +1,29 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "usage_lib",
+    srcs = ["usage_lib.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//:library"],
+)
+
+cc_library(
+    name = "usage_lib-ext",
+    srcs = ["usage_lib-ext.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//:library"],
+)
+
+cc_library(
+    name = "usage_private",
+    srcs = ["usage_private.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//:library_private"],
+)
+
+cc_library(
+    name = "usage_with_build",
+    srcs = ["usage_with_build.cc"],
+    visibility = ["//visibility:public"],
+    implementation_deps = ["//include/with_build:library_with_build"],
+)

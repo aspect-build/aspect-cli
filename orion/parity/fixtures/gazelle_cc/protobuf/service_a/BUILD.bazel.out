@@ -1,0 +1,21 @@
+load("@google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+proto_library(
+    name = "protobuf_service_a_proto",
+    srcs = ["model.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "protobuf_service_a_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":protobuf_service_a_proto"],
+)
+
+cc_test(
+    name = "test",
+    srcs = ["test.cc"],
+    deps = [":protobuf_service_a_cc_proto"],
+)

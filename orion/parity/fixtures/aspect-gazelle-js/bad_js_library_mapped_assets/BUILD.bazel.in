@@ -1,0 +1,12 @@
+# A mapped js_library keeps its assets, so js_asset_files matches can't be
+# placed without listing a file twice.
+# gazelle:map_kind js_library my_js_library //:my.bzl
+# gazelle:js_asset_files *.svg
+
+load("//:my.bzl", "my_js_library")
+
+my_js_library(
+    name = "bad_js_library_mapped_assets",
+    srcs = ["index.d.ts"],
+    assets = ["logo.svg"],
+)

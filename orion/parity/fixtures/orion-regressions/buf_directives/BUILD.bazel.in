@@ -1,0 +1,2 @@
+# gazelle:buf_breaking_against //:image.bin
+# gazelle:buf_breaking_exclude_imports false

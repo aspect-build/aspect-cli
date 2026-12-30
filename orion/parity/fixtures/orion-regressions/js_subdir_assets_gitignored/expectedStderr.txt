@@ -1,0 +1,3 @@
+Warning: Failed to validate dependencies for target "//:root":
+
+Import "./img/ignored.svg" from "main.ts" is an unknown js dependency

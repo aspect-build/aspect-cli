@@ -1,0 +1,12 @@
+# gazelle:default_visibility //a:__pkg__
+# gazelle:default_visibility //b:__pkg__,//c:__pkg__
+# gazelle:default_features -parse_headers
+
+package(
+    default_visibility = [
+        "//a:__pkg__",
+        "//b:__pkg__",
+        "//c:__pkg__",
+    ],
+    features = ["-parse_headers"],
+)

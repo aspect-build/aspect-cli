@@ -1,0 +1,27 @@
+load("//tools:items.bzl", "alpha_rule", "mid_rule", "zeta_rule")
+
+zeta_rule(
+    name = "z",
+    srcs = [
+        "one.item",
+        "two.item",
+    ],
+    tier = "basic",
+)
+
+alpha_rule(
+    name = "a",
+    srcs = [
+        "one.item",
+        "two.item",
+    ],
+    tier = "basic",
+)
+
+mid_rule(
+    name = "m",
+    srcs = [
+        "one.item",
+        "two.item",
+    ],
+)

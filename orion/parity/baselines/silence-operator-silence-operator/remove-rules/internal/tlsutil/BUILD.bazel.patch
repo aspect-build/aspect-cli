@@ -1,0 +1,20 @@
+--- a/internal/tlsutil/BUILD.bazel
++++ b/internal/tlsutil/BUILD.bazel
+@@ -17,6 +17,8 @@
+ 
+ package(default_package_metadata = ["//:package_metadata"])
+ 
++license_check()
++
+ go_library(
+     name = "tlsutil",
+     srcs = ["tlsutil.go"],
+@@ -24,8 +26,6 @@
+     visibility = ["//:__subpackages__"],
+     deps = ["@io_k8s_sigs_controller_runtime//pkg/certwatcher"],
+ )
+-
+-license_check()
+ 
+ go_test(
+     name = "tlsutil_test",

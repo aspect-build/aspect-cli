@@ -1,0 +1,13 @@
+load("//tools:macros.bzl", "my_rule")
+
+# gazelle:map_kind my_rule filegroup //tools:fg.bzl
+
+filegroup(
+    name = "stale",
+    srcs = ["a.txt"],
+)
+
+my_rule(
+    name = "other",
+    srcs = ["b.txt"],
+)

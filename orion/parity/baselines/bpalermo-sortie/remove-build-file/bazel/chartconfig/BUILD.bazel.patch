@@ -1,0 +1,10 @@
+--- a/bazel/chartconfig/BUILD.bazel
++++ b/bazel/chartconfig/BUILD.bazel
+@@ -19,7 +19,6 @@
+ 
+ go_test(
+     name = "chartconfig_test",
+-    size = "small",
+     srcs = ["chartconfig_test.go"],
+     embed = [":chartconfig_lib"],
+ )

@@ -1,0 +1,24 @@
+--- a/common/BUILD.bazel
++++ b/common/BUILD.bazel
+@@ -22,16 +22,16 @@
+     licenses = ["notice"],
+ )
+ 
++cc_proto_library(
++    name = "common_cc_proto",
++    deps = [":common_proto"],
++)
++
+ proto_library(
+     name = "common_proto",
+     srcs = ["common.proto"],
+     import_prefix = "github.com/openconfig/gnoi",
+     deps = ["//types:types_proto"],
+-)
+-
+-cc_proto_library(
+-    name = "common_cc_proto",
+-    deps = [":common_proto"],
+ )
+ 
+ go_proto_library(

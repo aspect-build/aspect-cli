@@ -1,0 +1,2 @@
+genrule(srcs = ["@//sm:x"], name = "on_sm", outs = [# 
+    "c.txt"], cmd = "true")

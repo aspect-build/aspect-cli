@@ -1,0 +1,5 @@
+load("//tools:pkg.bzl", "my_pkg")
+
+# gazelle:map_kind npm_pkg my_pkg //tools:pkg.bzl
+
+my_pkg(name = "mapped")

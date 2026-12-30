@@ -1,0 +1,15 @@
+aspect.gazelle_rule_kind("pkg", {"From": "@t//:r.bzl", "ResolveAttrs": []})
+aspect.gazelle_rule_kind("bundle", {"From": "@t//:r.bzl", "ResolveAttrs": ["inputs"]})
+
+def declare(ctx):
+    if ctx.rel in ["b", "b2", "c"]:
+        ctx.targets.add(name = ctx.rel, kind = "pkg", symbols = [aspect.Symbol(id = ctx.rel, provider = "npm")])
+    if ctx.rel == "app":
+        ctx.targets.add(name = "local", kind = "pkg", symbols = [aspect.Symbol(id = "local", provider = "npm")])
+        ctx.targets.add(
+            name = "bundle",
+            kind = "bundle",
+            attrs = {"inputs": ["//third:extra"] + [aspect.Import(id = i, provider = "npm") for i in ["c", "local", "b", "b2", "b"]]},
+        )
+
+aspect.orion_extension(id = "pkgs", declare = declare)

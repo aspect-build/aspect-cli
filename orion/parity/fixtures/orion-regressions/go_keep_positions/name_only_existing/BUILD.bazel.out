@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+X = ["c.txt"]
+
+go_library(
+    name = "name_only_existing",
+    srcs = [
+        "a.go",
+        "b.go",
+    ],
+    importpath = "example.com/m/name_only_existing",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "name_only_existing_test",
+    srcs = ["a_test.go"],
+    embed = [":name_only_existing"],
+)

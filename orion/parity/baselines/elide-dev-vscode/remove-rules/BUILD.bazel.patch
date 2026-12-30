@@ -1,0 +1,17 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -13,8 +13,6 @@
+ load("@aspect_rules_ts//ts:defs.bzl", "ts_config")
+ load("@npm//:defs.bzl", "npm_link_all_packages")
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+ # Extended by each package's tsconfig.json; Gazelle resolves the `extends` to this target.
+ ts_config(
+     name = "tsconfig_base",
+@@ -28,3 +26,5 @@
+     languages = ["js"],
+     with_check = True,
+ )
++
++npm_link_all_packages(name = "node_modules")

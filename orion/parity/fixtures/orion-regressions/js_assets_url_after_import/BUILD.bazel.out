@@ -1,0 +1,9 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:js_assets url
+
+ts_project(
+    name = "root",
+    srcs = ["main.tsx"],
+    assets = ["a.png"],
+)

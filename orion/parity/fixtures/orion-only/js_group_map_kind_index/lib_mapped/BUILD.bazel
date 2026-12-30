@@ -1,0 +1,8 @@
+load("//tools:lib.bzl", "my_lib")
+
+# gazelle:map_kind ts_project:{dirname} my_lib //tools:lib.bzl
+
+my_lib(
+    name = "lib_mapped",
+    srcs = ["lib.ts"],
+)

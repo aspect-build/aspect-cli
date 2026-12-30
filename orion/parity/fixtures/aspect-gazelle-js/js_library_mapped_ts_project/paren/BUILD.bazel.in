@@ -1,0 +1,10 @@
+# Pinned srcs in parentheses that name logo.svg can take it.
+# gazelle:js_files **/*.ts
+
+load("//:my.bzl", "my_ts_project")
+
+my_ts_project(
+    name = "paren",
+    srcs = (["index.d.ts"] + ["logo.svg"]),  # keep
+    assets = ["logo.svg"],
+)

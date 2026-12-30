@@ -1,0 +1,12 @@
+load("//tools:e2e.bzl", "e2e_test")
+
+# The e2e group has no transpiled sources, so it is generated as a
+# js_library; the ts_project key maps it all the same.
+# gazelle:js_test_files e2e *.e2e.js
+# gazelle:map_kind ts_project:e2e e2e_test //tools:e2e.bzl
+
+e2e_test(
+    name = "e2e",
+    testonly = True,
+    srcs = ["main.e2e.js"],
+)

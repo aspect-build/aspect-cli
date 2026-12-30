@@ -1,0 +1,17 @@
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+exports_files(["util.bzl"])
+
+bzl_library(
+    name = "util",
+    srcs = ["util.bzl"],
+    visibility = ["//visibility:public"],
+    deps = ["//stale:dep"],
+)
+
+bzl_library(
+    name = "more",
+    srcs = ["more.bzl"],
+    visibility = ["//visibility:public"],
+    deps = [":util"],
+)

@@ -1,0 +1,18 @@
+"""An `x_lib` named `a` depending on the `jquery` npm package."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add("x_lib", "a", attrs = {"deps": [generate.Import("js", "jquery")]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+npm_imports_test = generate.language(
+    name = "npm_imports_test",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

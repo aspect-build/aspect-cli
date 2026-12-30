@@ -1,0 +1,59 @@
+"""Two `x_lib` rules per directory: `a`, with attributes of every value type, labels and imports among them, and `b`, which `a` imports."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _label(ctx: generate.GenerateRulesContext, pkg: str, name: str, repo: str = "") -> str:
+    """The label of `name` in package `pkg` of repository `repo`, written as from this directory."""
+    return labels.relative(labels.new(repo, pkg, name), "", ctx.rel)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add(
+        "x_lib",
+        "a",
+        attrs = {
+            "str": "bar",
+            "strs": ["bar", "baz"],
+            "i": 42,
+            "is": [42],
+            "n": None,
+            "l": _label(ctx, "p", "l", repo = "r"),
+            "l2": _label(ctx, ctx.rel, "local"),
+            "deps": [
+                generate.Import("x", "b"),
+                _label(ctx, "p", "l", repo = "r"),
+                _label(ctx, ctx.rel, "rel"),
+                _label(ctx, "default", "default"),
+                ":value",
+                "//%s:value" % ctx.rel,
+            ],
+            "single_dep": generate.Import("x", "b"),
+            "single_optional_dep": generate.Import("x", "not-found", optional = True),
+            "types2": [
+                _label(ctx, "p2", "l2"),
+                _label(ctx, ctx.rel, "rel"),
+                _label(ctx, "default", "default"),
+                _label(ctx, "repo-default", "repo-default", repo = "foo"),
+                ":value",
+                "//%s:value" % ctx.rel,
+            ],
+        },
+    )
+    ctx.targets.add(
+        "x_lib",
+        "b",
+        attrs = {"foo": "baz"},
+        provides = [generate.Symbol("x", ctx.rel + "b")],
+    )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+attribute_types_test = generate.language(
+    name = "attribute_types_test",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

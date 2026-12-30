@@ -1,0 +1,9 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "app",
+    srcs = ["main.py"],
+    imports = [".."],
+    visibility = ["//proj:__subpackages__"],
+    deps = ["//proj/caf\303\251"],
+)

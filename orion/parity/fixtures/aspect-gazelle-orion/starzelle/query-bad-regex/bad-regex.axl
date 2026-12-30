@@ -1,0 +1,10 @@
+"""Extracts each `.r` file with a malformed regular expression, so the extension fails to load."""
+
+load("@aspect//generate/api.axl", "generate")
+
+bad_regex_test = generate.language(
+    name = "bad_regex_test",
+    api = 0,
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"x": generate.extract.regex("(")},
+)

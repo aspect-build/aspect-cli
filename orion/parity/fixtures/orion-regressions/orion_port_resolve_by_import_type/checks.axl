@@ -1,0 +1,25 @@
+"""A `foo_test` in `app` per file, each importing its file as an import of type `js` or `gen`, which no language provides: only `resolve` directives resolve them."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel != "app":
+        return
+    for name, lang, optional in [("a", "js", False), ("b", "gen", False), ("r1", "js", False), ("x", "js", True)]:
+        ctx.targets.add(
+            "foo_test",
+            name + "_test",
+            attrs = {"srcs": [generate.Import(lang, ctx.rel + "/" + name + ".js", optional = optional)]},
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+checks = generate.language(
+    name = "checks",
+    api = 0,
+    kinds = [generate.kind(name = "foo_test", loaded_from = "@t//:r.bzl", resolve = ["srcs"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

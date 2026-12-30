@@ -1,0 +1,30 @@
+load("//:pcss.bzl", "postcss")
+
+js_library(
+    # #
+    name =
+        "postcss_config",
+    srcs = [
+        "//runner/tests/npm_bin_wrapper/a:postcss.config.mjs",
+    ] + glob(["*.h"]),
+)
+
+x: list[
+    # first
+    int,
+    str
+    # last
+] = [
+    1,
+    "a",
+]
+
+postcss(
+    name = "css",
+    srcs = [
+        # TODO: x
+        ":a.css",
+    ],
+    config =
+        "//:postcss_config",
+)

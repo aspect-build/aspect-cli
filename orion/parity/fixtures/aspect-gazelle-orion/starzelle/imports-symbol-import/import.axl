@@ -1,0 +1,67 @@
+"""A `sym_lib` in `a` and `b` providing `<dir>/lib`, re-exported through deferred providers (`ctx.targets.provide` with a `generate.Import`), and a `sym_consumer` and a `sym_lib` at the root importing what they provide.
+
+Each deferred provider is resolved in its own directory's scope, so `//c`'s `resolve` directive applies to every importer of `scoped`. A single import whose nearest deferred provider resolves to nothing falls through to the next; one that resolves only to the importer resolves to nothing."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["a", "b"]:
+        lib = ctx.rel + "/lib"
+        ctx.targets.add("sym_lib", "lib_" + ctx.rel, provides = [generate.Symbol("x", lib)])
+        ctx.targets.provide(generate.Import("x", lib), [generate.Symbol("agg", "all")])
+    if ctx.rel == "a":
+        ctx.targets.provide(generate.Import("x", "a/lib"), [generate.Symbol("single", "one")])
+
+        # The second re-exports the first: a chain, not a cycle.
+        ctx.targets.provide(generate.Import("x", "b/lib"), [generate.Symbol("d", "dup")])
+        ctx.targets.provide(generate.Import("d", "dup"), [generate.Symbol("d", "dup")])
+
+        # `a/lib` is provided by //a:lib_a both as a rule and by name: found once.
+        ctx.targets.provide("lib_a", [generate.Symbol("x", "a/lib")])
+        ctx.targets.provide(generate.Import("x", "a/lib", multiple = True), [generate.Symbol("single", "unique")])
+    if ctx.rel == "b":
+        ctx.targets.provide("lib_b", [generate.Symbol("single", "fallback")])
+    if ctx.rel == "c":
+        ctx.targets.provide(generate.Import("x", "c/override"), [generate.Symbol("single", "scoped")])
+    if ctx.rel == "":
+        ctx.targets.provide(generate.Import("x", "does/not/exist"), [generate.Symbol("agg", "maybe")])
+        ctx.targets.provide(generate.Import("x", "does/not/exist", optional = True), [generate.Symbol("single", "fallback")])
+        ctx.targets.provide(generate.Import("x", "root/lib"), [generate.Symbol("agg", "self")])
+        ctx.targets.add(
+            "sym_consumer",
+            "consumer",
+            attrs = {
+                "all_deps": [generate.Import("agg", "all", multiple = True)],
+                "one_dep": generate.Import("single", "one"),
+                "maybe_deps": [generate.Import("agg", "maybe", multiple = True, optional = True)],
+                "fallback_dep": generate.Import("single", "fallback"),
+                "dup_deps": [generate.Import("d", "dup", multiple = True)],
+                "unique_dep": generate.Import("single", "unique"),
+                "scoped_dep": generate.Import("single", "scoped"),
+            },
+        )
+        ctx.targets.add(
+            "sym_lib",
+            "root_lib",
+            attrs = {"self_deps": [generate.Import("agg", "self", multiple = True)]},
+            provides = [generate.Symbol("x", "root/lib")],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+x = generate.language(
+    name = "x",
+    api = 0,
+    kinds = [
+        generate.kind(name = "sym_lib", loaded_from = "@symbol-import-test//:rules.bzl", resolve = ["self_deps"]),
+        generate.kind(
+            name = "sym_consumer",
+            loaded_from = "@symbol-import-test//:rules.bzl",
+            resolve = ["all_deps", "one_dep", "maybe_deps", "fallback_dep", "dup_deps", "unique_dep", "scoped_dep"],
+        ),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

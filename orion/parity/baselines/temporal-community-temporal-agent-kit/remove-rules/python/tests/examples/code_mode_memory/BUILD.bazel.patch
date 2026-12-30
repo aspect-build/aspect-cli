@@ -1,0 +1,11 @@
+--- a/python/tests/examples/code_mode_memory/BUILD.bazel
++++ b/python/tests/examples/code_mode_memory/BUILD.bazel
+@@ -5,7 +5,7 @@
+     name = "_memory_e2e_parent",
+     srcs = ["_memory_e2e_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/code_mode_memory:local_disk",
+         "//python/examples/code_mode_memory:workflow",

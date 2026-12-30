@@ -15,6 +15,7 @@ use starlark::{environment::GlobalsBuilder, values::starlark_value_as_type::Star
 
 pub mod auth;
 mod credential_store;
+pub mod generate;
 pub mod mcp;
 pub mod settings;
 pub mod tips;
@@ -45,6 +46,14 @@ pub(crate) fn aspect_methods(registry: &mut MethodsBuilder) {
         Ok(mcp::Mcp {})
     }
 
+    /// The Rust entry point of the `aspect generate` task.
+    #[starlark(attribute)]
+    fn generate<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+    ) -> anyhow::Result<generate::Generate> {
+        Ok(generate::Generate {})
+    }
+
     /// The settings `aspect settings` reads and writes.
     #[starlark(attribute)]
     fn settings<'v>(
@@ -70,6 +79,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     register_types(globals);
     auth::register_globals(globals);
     mcp::register_globals(globals);
+    generate::register_globals(globals);
     settings::register_globals(globals);
     tips::register_globals(globals);
 }

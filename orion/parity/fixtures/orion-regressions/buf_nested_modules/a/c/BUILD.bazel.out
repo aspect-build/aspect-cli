@@ -1,0 +1,9 @@
+load("@rules_buf//buf:defs.bzl", "buf_breaking_test")
+
+buf_breaking_test(
+    name = "buf_breaking",
+    against = "//:image.bin",
+    config = "//a/c:buf.yaml",
+    module = "a",
+    targets = ["@buf_deps_a_c//z:z_proto"],
+)

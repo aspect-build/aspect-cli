@@ -1,0 +1,80 @@
+--- a/python/temporal_agent_kit/state/BUILD.bazel
++++ b/python/temporal_agent_kit/state/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":decl",
+@@ -19,7 +19,7 @@
+     name = "base",
+     srcs = ["base.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":containers",
+         ":errors",
+@@ -31,7 +31,7 @@
+     name = "containers",
+     srcs = ["containers.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":errors",
+         ":session",
+@@ -43,7 +43,7 @@
+     name = "decl",
+     srcs = ["decl.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":ref",
+@@ -54,7 +54,7 @@
+     name = "drafts",
+     srcs = ["drafts.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":containers",
+@@ -68,21 +68,21 @@
+     name = "errors",
+     srcs = ["errors.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "events",
+     srcs = ["events.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "ref",
+     srcs = ["ref.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":drafts",
+@@ -97,6 +97,6 @@
+     name = "session",
+     srcs = ["session.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":errors"],
+ )

@@ -1,0 +1,19 @@
+load("@aspect_rules_ts//ts:proto.bzl", "ts_proto_library")
+load("@rules_proto//proto:defs.bzl", "proto_library")
+
+proto_library(
+    name = "kept_proto",
+    srcs = ["lib.proto"],
+    visibility = ["//visibility:public"],
+)
+
+# keep
+ts_proto_library(
+    name = "kept_proto_ts",
+    node_modules = "//:node_modules",
+    proto = ":kept_proto",
+    proto_srcs = [
+        "lib.proto",
+        EXTRA,
+    ],
+)

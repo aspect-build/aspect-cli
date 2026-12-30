@@ -1,0 +1,12 @@
+load("@t//:r.bzl", "app")
+
+# gazelle:apps enabled
+# gazelle:resolve pkgname ext //ext:lib
+
+app(
+    name = "app",
+    deps = [
+        "//ext:lib",
+        "//on:lib",
+    ],
+)

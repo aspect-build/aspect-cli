@@ -72,8 +72,11 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///
     /// The dependency's own `MODULE.aspect` takes effect only as far as the
     /// workspace opts in: `auto_use_tasks = True` registers the tasks its
-    /// `use_task` calls name, and `auto_use_features = True` the features its
-    /// `use_feature` calls name. Both default to `False`.
+    /// `use_task` calls name, `auto_use_features = True` the features its
+    /// `use_feature` calls name, and `auto_use_generate_languages = True`
+    /// adds the languages its `use_generate_language` calls name to those
+    /// `aspect generate` runs, at the place the dependency is declared. All
+    /// three default to `False`.
     ///
     /// Example:
     /// ```
@@ -94,6 +97,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named)] dev: bool,
         #[starlark(require = named, default = false)] auto_use_tasks: bool,
         #[starlark(require = named, default = false)] auto_use_features: bool,
+        #[starlark(require = named, default = false)] auto_use_generate_languages: bool,
         #[starlark(require = named, default = String::new())] strip_prefix: String,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
@@ -128,6 +132,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             auto_use: AutoUse {
                 tasks: auto_use_tasks,
                 features: auto_use_features,
+                generate_languages: auto_use_generate_languages,
             },
             urls: urls.items,
             dev: true,
@@ -149,8 +154,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// its `path` never read, as Bazel ignores a `local_path_override` in a
     /// module that is not the root.
     ///
-    /// `auto_use_tasks` and `auto_use_features` opt in to the dependency's
-    /// `use_task` and `use_feature` declarations, as for `axl_archive_dep`.
+    /// `auto_use_tasks`, `auto_use_features` and `auto_use_generate_languages`
+    /// opt in to the dependency's `use_task`, `use_feature` and
+    /// `use_generate_language` declarations, as for `axl_archive_dep`.
     ///
     /// Example:
     /// ```
@@ -165,6 +171,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named)] path: String,
         #[starlark(require = named, default = false)] auto_use_tasks: bool,
         #[starlark(require = named, default = false)] auto_use_features: bool,
+        #[starlark(require = named, default = false)] auto_use_generate_languages: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
         refuse_reserved_dep_name("axl_local_dep", &name)?;
@@ -194,6 +201,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             auto_use: AutoUse {
                 tasks: auto_use_tasks,
                 features: auto_use_features,
+                generate_languages: auto_use_generate_languages,
             },
         }));
 
@@ -236,6 +244,53 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
         Mod::from_eval(eval)?.declare(UseKind::Feature, label, vec![symbol])?;
+        Ok(values::none::NoneType)
+    }
+
+    /// Declares languages for `aspect generate`: `label` is a `.axl` file of
+    /// this module, relative to its root, and each symbol names a
+    /// `generate.language(...)` value it exports.
+    ///
+    /// Example:
+    /// ```
+    /// use_generate_language("tools/go.axl", "go", "proto")
+    /// ```
+    fn use_generate_language<'v>(
+        #[starlark(require = pos)] label: String,
+        #[starlark(args)] symbols: UnpackListOrTuple<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::none::NoneType> {
+        Mod::from_eval(eval)?.declare(UseKind::GenerateLanguage, label, symbols.items)?;
+        Ok(values::none::NoneType)
+    }
+
+    /// Sets the order the languages of `aspect generate` run in: every
+    /// language the modules declare with `use_generate_language`, the root's
+    /// and its dependencies', by language name, each exactly once. Without
+    /// it, languages run in declaration order. Only the root `MODULE.aspect`
+    /// may call it, at most once.
+    ///
+    /// Example:
+    /// ```
+    /// generate_language_order(["proto", "go", "js"])
+    /// ```
+    fn generate_language_order<'v>(
+        #[starlark(require = pos)] names: UnpackList<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::none::NoneType> {
+        let r#mod = Mod::from_eval(eval)?;
+        if !r#mod.is_root() {
+            anyhow::bail!(
+                "generate_language_order: only the root MODULE.aspect sets the order generate languages run in; remove the call from the MODULE.aspect of module `{}`",
+                r#mod.name
+            );
+        }
+        if r#mod.generate_language_order.is_some() {
+            anyhow::bail!(
+                "generate_language_order is called more than once in the root MODULE.aspect; keep one call"
+            );
+        }
+        r#mod.generate_language_order = Some(names.items);
         Ok(values::none::NoneType)
     }
 }
@@ -320,34 +375,43 @@ impl ModEvaluator {
     }
 
     pub fn evaluate(&self, name: String, root: PathBuf) -> Result<Mod, EvalError> {
-        let is_root_module = name == AXL_ROOT_MODULE_NAME;
-        let axl_filename = if is_root_module {
+        let module_boundary_path = &root.join(AXL_MODULE_FILE);
+        if !module_boundary_path.exists() {
+            return Ok(Mod::new(self.root_dir.to_path_buf(), name, root));
+        }
+        // One flat message, as in `AxlLoader::eval_module_inner`: a
+        // `.with_context()` would reach the user as a separate "Caused
+        // by:" paragraph, `UnknownError` being transparent and anyhow's
+        // Debug rendering what the CLI prints.
+        let contents = fs::read_to_string(module_boundary_path)
+            .map_err(|e| anyhow::anyhow!("{}: {}", module_boundary_path.display(), e))?;
+        self.evaluate_source(name, root, contents)
+    }
+
+    /// Evaluate `contents` as the `MODULE.aspect` of the module `name` at
+    /// `root`, as [`ModEvaluator::evaluate`] evaluates the file there, such
+    /// as a root `MODULE.aspect` that `aspect setup generate` is about to
+    /// write.
+    pub fn evaluate_source(
+        &self,
+        name: String,
+        root: PathBuf,
+        contents: String,
+    ) -> Result<Mod, EvalError> {
+        let axl_filename = if name == AXL_ROOT_MODULE_NAME {
             AXL_MODULE_FILE.to_string()
         } else {
             format!("{}/{}", root.to_str().unwrap(), AXL_MODULE_FILE)
         };
-
-        let module_boundary_path = &root.join(AXL_MODULE_FILE);
-
         let mut r#mod = Mod::new(self.root_dir.to_path_buf(), name, root);
-
-        if module_boundary_path.exists() {
-            // One flat message, as in `AxlLoader::eval_module_inner`: a
-            // `.with_context()` would reach the user as a separate "Caused
-            // by:" paragraph, `UnknownError` being transparent and anyhow's
-            // Debug rendering what the CLI prints.
-            let contents = fs::read_to_string(module_boundary_path)
-                .map_err(|e| anyhow::anyhow!("{}: {}", module_boundary_path.display(), e))?;
-            let ast = AstModule::parse(&axl_filename, contents, &self.dialect)?;
-            Module::with_temp_heap(|module| {
-                let mut eval = Evaluator::new(&module);
-                eval.set_print_handler(&crate::out::TOLERANT_PRINT_HANDLER);
-                eval.extra_mut = Some(&mut r#mod);
-                eval.eval_module(ast, &self.globals)?;
-                Ok::<_, starlark::Error>(())
-            })?;
-        }
-
+        let ast = AstModule::parse(&axl_filename, contents, &self.dialect)?;
+        Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            eval.set_print_handler(&crate::out::TOLERANT_PRINT_HANDLER);
+            eval.extra_mut = Some(&mut r#mod);
+            eval.eval_module(ast, &self.globals)?;
+            Ok::<_, starlark::Error>(())
+        })?;
         Ok(r#mod)
     }
 
@@ -412,17 +476,19 @@ mod tests {
             .evaluate(AXL_ROOT_MODULE_NAME.to_string(), dir.path().to_path_buf())
     }
 
-    /// `use_task` and `use_feature` take one path: each is recorded in
-    /// declaration order, kinds interleaved, with the file joined onto the
-    /// module root, and `use_task` lines naming one file share its first
-    /// declaration.
+    /// `use_task`, `use_feature` and `use_generate_language` take one path:
+    /// each is recorded in declaration order, kinds interleaved, with the
+    /// file joined onto the module root and the deps declared before it, and
+    /// `use_task` lines naming one file share its first declaration.
     #[test]
     fn every_use_is_one_declaration_in_order() {
         let m = evaluate(
             r#"
 use_feature("f.axl", "F")
 use_task("t.axl", "a")
+axl_local_dep(name = "mine", path = "dep")
 use_feature("g.axl", "G")
+use_generate_language("l.axl", "g", "h")
 use_task("./t.axl", "b")
 "#,
         )
@@ -436,6 +502,7 @@ use_task("./t.axl", "b")
                     u.label.as_str(),
                     u.path.strip_prefix(&m.root).unwrap().to_owned(),
                     u.symbols.join(","),
+                    u.after_deps,
                 )
             })
             .collect();
@@ -446,34 +513,81 @@ use_task("./t.axl", "b")
                     UseKind::Feature,
                     "f.axl",
                     PathBuf::from("f.axl"),
-                    "F".to_owned()
+                    "F".to_owned(),
+                    0
                 ),
                 (
                     UseKind::Task,
                     "t.axl",
                     PathBuf::from("t.axl"),
-                    "a,b".to_owned()
+                    "a,b".to_owned(),
+                    0
                 ),
                 (
                     UseKind::Feature,
                     "g.axl",
                     PathBuf::from("g.axl"),
-                    "G".to_owned()
+                    "G".to_owned(),
+                    1
+                ),
+                (
+                    UseKind::GenerateLanguage,
+                    "l.axl",
+                    PathBuf::from("l.axl"),
+                    "g,h".to_owned(),
+                    1
                 ),
             ]
         );
     }
 
-    /// No declaration may name a file outside its module.
+    /// No declaration may name a file outside its module, and a generate
+    /// language must name a `.axl` file and at least one language.
     #[test]
     fn a_use_outside_the_module_is_refused_for_every_kind() {
         for call in [
             "use_task(\"../x.axl\", \"a\")",
             "use_feature(\"../x.axl\", \"F\")",
+            "use_generate_language(\"../x.axl\", \"g\")",
         ] {
             let err = format!("{:?}", evaluate(call).unwrap_err());
             assert!(err.contains("is outside of"), "{call}: {err}");
         }
+        let err = format!(
+            "{:?}",
+            evaluate("use_generate_language(\"g.axl\")").unwrap_err()
+        );
+        assert!(
+            err.contains("use_generate_language(\"g.axl\") names no language to use"),
+            "{err}"
+        );
+        let err = format!(
+            "{:?}",
+            evaluate("use_generate_language(\"g.star\", \"g\")").unwrap_err()
+        );
+        assert!(
+            err.contains("use_generate_language: \"g.star\" must name a .axl file"),
+            "{err}"
+        );
+    }
+
+    /// Only the root sets the run order of the generate languages, once.
+    #[test]
+    fn the_generate_language_order_is_the_roots_and_set_once() {
+        let m = evaluate("generate_language_order([\"b\", \"a\"])\n").unwrap();
+        assert_eq!(
+            m.generate_language_order,
+            Some(vec!["b".to_owned(), "a".to_owned()])
+        );
+        let err = format!(
+            "{:?}",
+            evaluate("generate_language_order([\"a\"])\ngenerate_language_order([\"a\"])\n")
+                .unwrap_err()
+        );
+        assert!(
+            err.contains("generate_language_order is called more than once"),
+            "{err}"
+        );
     }
 
     /// A dependency cannot take the name of the workspace or the builtins.
@@ -498,27 +612,6 @@ use_task("./t.axl", "b")
             "{err:?}"
         );
         assert!(evaluate(r#"axl_local_dep(name = "mine", path = "dep")"#).is_ok());
-    }
-
-    /// A second dependency of a name declared already is refused, whichever
-    /// kinds the two are.
-    #[test]
-    fn a_duplicate_dep_name_is_refused() {
-        let local = r#"axl_local_dep(name = "x", path = "dep")"#;
-        let archive = r#"axl_archive_dep(name = "x", urls = ["https://x/a.tar.gz"], dev = True)"#;
-        for (first, second) in [
-            (local, local),
-            (local, archive),
-            (archive, local),
-            (archive, archive),
-        ] {
-            let module_aspect = format!("{first}\n{second}\n");
-            let err = evaluate(&module_aspect).expect_err("a duplicate dep is refused");
-            assert!(
-                format!("{err:?}").contains("duplicate axl dep `x` was declared previously."),
-                "{module_aspect}: {err:?}"
-            );
-        }
     }
 
     /// A MODULE.aspect sees exactly AXL's base globals and its own
@@ -551,13 +644,39 @@ use_task("./t.axl", "b")
         );
     }
 
-    /// `auto_use_tasks` and `auto_use_features` each set their own part of a
-    /// dependency's [`AutoUse`], on both kinds of dependency, and both
+    /// A second dependency of a name declared already is refused, whichever
+    /// kinds the two are.
+    #[test]
+    fn a_duplicate_dep_name_is_refused() {
+        let local = r#"axl_local_dep(name = "x", path = "dep")"#;
+        let archive = r#"axl_archive_dep(name = "x", urls = ["https://x/a.tar.gz"], dev = True)"#;
+        for (first, second) in [
+            (local, local),
+            (local, archive),
+            (archive, local),
+            (archive, archive),
+        ] {
+            let module_aspect = format!("{first}\n{second}\n");
+            let err = evaluate(&module_aspect).expect_err("a duplicate dep is refused");
+            assert!(
+                format!("{err:?}").contains("duplicate axl dep `x` was declared previously."),
+                "{module_aspect}: {err:?}"
+            );
+        }
+    }
+
+    /// `auto_use_tasks`, `auto_use_features` and
+    /// `auto_use_generate_languages` each set their own part of a
+    /// dependency's [`AutoUse`], on both kinds of dependency, and all
     /// default to off.
     #[test]
     fn auto_use_flags_set_what_a_dep_takes() {
-        let flags = ["auto_use_tasks", "auto_use_features"];
-        for set in 0..4u8 {
+        let flags = [
+            "auto_use_tasks",
+            "auto_use_features",
+            "auto_use_generate_languages",
+        ];
+        for set in 0..8u8 {
             let on = |i: usize| set & (1 << i) != 0;
             let args: String = (0..flags.len())
                 .filter(|&i| on(i))
@@ -566,6 +685,7 @@ use_task("./t.axl", "b")
             let want = AutoUse {
                 tasks: on(0),
                 features: on(1),
+                generate_languages: on(2),
             };
             for rule in [
                 format!(r#"axl_local_dep(name = "dep", path = "dep"{args})"#),
@@ -590,14 +710,15 @@ use_task("./t.axl", "b")
         std::fs::create_dir(&dep).expect("dep dir");
         std::fs::write(
             dep.join(AXL_MODULE_FILE),
-            "use_task(\"tasks.axl\", \"t\")\nuse_feature(\"feature.axl\", \"F\")\n",
+            "use_task(\"tasks.axl\", \"t\")\nuse_feature(\"feature.axl\", \"F\")\nuse_generate_language(\"go.axl\", \"go\")\n",
         )
         .expect("MODULE.aspect");
         let evaluator = ModEvaluator::new(dir.path().to_path_buf());
-        for set in 1..4u8 {
+        for set in 1..8u8 {
             let auto_use = AutoUse {
                 tasks: set & 1 != 0,
                 features: set & 2 != 0,
+                generate_languages: set & 4 != 0,
             };
             let r#mod = evaluator
                 .evaluate_dep("dep".to_string(), dep.clone(), auto_use)
@@ -610,6 +731,10 @@ use_task("./t.axl", "b")
             let want: Vec<_> = [
                 (auto_use.tasks, (UseKind::Task, "t")),
                 (auto_use.features, (UseKind::Feature, "F")),
+                (
+                    auto_use.generate_languages,
+                    (UseKind::GenerateLanguage, "go"),
+                ),
             ]
             .into_iter()
             .filter_map(|(on, kept)| on.then_some(kept))

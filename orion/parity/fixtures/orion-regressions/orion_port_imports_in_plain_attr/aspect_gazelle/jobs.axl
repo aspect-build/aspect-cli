@@ -1,0 +1,10 @@
+aspect.gazelle_rule_kind("tool", {"From": "@t//:r.bzl"})
+aspect.gazelle_rule_kind("job", {"From": "@t//:r.bzl", "MergeableAttrs": ["tasks"]})
+
+def declare(ctx):
+    if ctx.rel == "lib":
+        ctx.targets.add(name = "run", kind = "tool", symbols = [aspect.Symbol(id = "run", provider = "cmd")])
+    if ctx.rel in ["new", "old"]:
+        ctx.targets.add(name = "all", kind = "job", attrs = {"tasks": [aspect.Import(id = "run", provider = "cmd", optional = True)], "next": [aspect.Import(id = "run", provider = "cmd", optional = True)]})
+
+aspect.orion_extension(id = "jobs", declare = declare)

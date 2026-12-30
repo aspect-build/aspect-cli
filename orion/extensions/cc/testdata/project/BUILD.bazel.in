@@ -1,0 +1,10 @@
+# gazelle:cc_indexfile third_party.ccindex
+
+cc_library(
+    name = "headers",
+    srcs = ["headers.cc"],
+    hdrs = glob(
+        ["include/**/*.inc"],
+        ["include/private/*.inc"],
+    ),  # keep
+)

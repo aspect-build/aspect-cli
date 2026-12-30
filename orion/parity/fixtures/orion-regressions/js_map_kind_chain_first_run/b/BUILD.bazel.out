@@ -1,0 +1,9 @@
+load("//:my2.bzl", "my_lib2")
+
+# gazelle:map_kind js_library my_lib //:my.bzl
+# gazelle:map_kind my_lib my_lib2 //:my2.bzl
+
+my_lib2(
+    name = "b",
+    srcs = ["lib.d.ts"],
+)

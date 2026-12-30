@@ -1,0 +1,6 @@
+load("@acme_web//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "fixtures",
+    srcs = ["fixtures/t.json"],
+)

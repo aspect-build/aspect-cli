@@ -1,0 +1,15 @@
+"""An `npm_package` named `pkg` of each directory's `.txt` files, a kind the js language declares."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.txt:
+        return
+    ctx.targets.add("npm_package", "pkg", attrs = {"srcs": [s.path for s in ctx.sources.txt]})
+
+npm_package_builtin = generate.language(
+    name = "npm_package_builtin",
+    api = 0,
+    sources = {"txt": generate.match.extensions(".txt")},
+    generate_rules = _generate_rules,
+)

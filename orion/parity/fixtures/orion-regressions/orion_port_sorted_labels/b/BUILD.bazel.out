@@ -1,0 +1,3 @@
+load("@t//:r.bzl", "pkg")
+
+pkg(name = "b")

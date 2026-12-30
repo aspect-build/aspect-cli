@@ -1,0 +1,392 @@
+--- a/v1/lib/entityrelationship/BUILD
++++ b/v1/lib/entityrelationship/BUILD
+@@ -18,37 +18,6 @@
+     default_visibility = ["//visibility:public"],
+ )
+ 
+-go_library(
+-    name = "entityrelationship",
+-    srcs = [
+-        "collection.go",
+-        "collection_builder.go",
+-        "entity.go",
+-        "fragments.go",
+-        "relationship.go",
+-    ],
+-    importpath = "outernetcouncil.org/nmts/v1/lib/entityrelationship",
+-    deps = [
+-        "//v1/proto:nmts_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-    ],
+-)
+-
+-go_test(
+-    name = "entityrelationship_test",
+-    srcs = [
+-        "entity_test.go",
+-        "fragments_test.go",
+-    ],
+-    deps = [
+-        ":entityrelationship",
+-        "//v1/proto:nmts_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-    ],
+-)
+-
+ # Benchmarks-only sibling of :entityrelationship_test, routed to the Pool=bench
+ # Buildbarn executors and published to Bencher. Written out longhand rather
+ # than via //bazel/bench:defs.bzl because nmts is a separate Bazel module
+@@ -82,5 +51,36 @@
+         ":entityrelationship",
+         "//v1/proto:nmts_go_proto",
+         "@org_golang_google_protobuf//encoding/prototext",
++    ],
++)
++
++go_library(
++    name = "entityrelationship",
++    srcs = [
++        "collection.go",
++        "collection_builder.go",
++        "entity.go",
++        "fragments.go",
++        "relationship.go",
++    ],
++    importpath = "outernetcouncil.org/nmts/v1/lib/entityrelationship",
++    deps = [
++        "//v1/proto:nmts_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
++    ],
++)
++
++go_test(
++    name = "entityrelationship_test",
++    srcs = [
++        "entity_test.go",
++        "fragments_test.go",
++    ],
++    deps = [
++        ":entityrelationship",
++        "//v1/proto:nmts_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
+     ],
+ )
+--- a/v1/lib/graph/BUILD
++++ b/v1/lib/graph/BUILD
+@@ -18,41 +18,6 @@
+     default_visibility = ["//visibility:public"],
+ )
+ 
+-go_library(
+-    name = "graph",
+-    srcs = [
+-        "graph.go",
+-        "traverse.go",
+-    ],
+-    importpath = "outernetcouncil.org/nmts/v1/lib/graph",
+-    deps = [
+-        "//v1/lib/entityrelationship",
+-        "//v1/proto:nmts_go_proto",
+-        "@com_github_deckarep_golang_set_v3//:golang-set",
+-        "@com_github_samber_lo//:lo",
+-    ],
+-)
+-
+-go_test(
+-    name = "graph_test",
+-    srcs = [
+-        "graph_test.go",
+-        "traverse_test.go",
+-    ],
+-    embed = [":graph"],
+-    deps = [
+-        "//v1/lib/entityrelationship",
+-        "//v1/proto:nmts_go_proto",
+-        "//v1/proto/ek/logical:logical_go_proto",
+-        "@com_github_deckarep_golang_set_v3//:golang-set",
+-        "@com_github_google_go_cmp//cmp",
+-        "@com_github_samber_lo//:lo",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-        "@org_golang_google_protobuf//testing/protocmp",
+-    ],
+-)
+-
+ # Benchmarks-only sibling of :graph_test, routed to the Pool=bench Buildbarn
+ # executors and published to Bencher. Written out longhand, not via
+ # //bazel/bench:defs.bzl because nmts is a separate Bazel module
+@@ -85,6 +50,41 @@
+         "no-cache",
+         "no_ci_pipeline",
+     ],
++    deps = [
++        "//v1/lib/entityrelationship",
++        "//v1/proto:nmts_go_proto",
++        "//v1/proto/ek/logical:logical_go_proto",
++        "@com_github_deckarep_golang_set_v3//:golang-set",
++        "@com_github_google_go_cmp//cmp",
++        "@com_github_samber_lo//:lo",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
++        "@org_golang_google_protobuf//testing/protocmp",
++    ],
++)
++
++go_library(
++    name = "graph",
++    srcs = [
++        "graph.go",
++        "traverse.go",
++    ],
++    importpath = "outernetcouncil.org/nmts/v1/lib/graph",
++    deps = [
++        "//v1/lib/entityrelationship",
++        "//v1/proto:nmts_go_proto",
++        "@com_github_deckarep_golang_set_v3//:golang-set",
++        "@com_github_samber_lo//:lo",
++    ],
++)
++
++go_test(
++    name = "graph_test",
++    srcs = [
++        "graph_test.go",
++        "traverse_test.go",
++    ],
++    embed = [":graph"],
+     deps = [
+         "//v1/lib/entityrelationship",
+         "//v1/proto:nmts_go_proto",
+--- a/v1/proto/core/BUILD
++++ b/v1/proto/core/BUILD
+@@ -100,15 +100,6 @@
+     ],
+ )
+ 
+-go_test(
+-    name = "core_test",
+-    srcs = ["packet_test.go"],
+-    deps = [
+-        ":core_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-    ],
+-)
+-
+ ts_proto_library(
+     name = "classifier_ts_proto",
+     # Don't attempt to add source files.
+@@ -142,5 +133,14 @@
+         "//v1/proto/types/ieee:ieee802_ts_proto",
+         "//v1/proto/types/ietf:common_ts_proto",
+         "//v1/proto/types/ietf:inet_ts_proto",
++    ],
++)
++
++go_test(
++    name = "core_test",
++    srcs = ["packet_test.go"],
++    deps = [
++        ":core_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
+     ],
+ )
+--- a/v2alpha/lib/entityrelationship/BUILD
++++ b/v2alpha/lib/entityrelationship/BUILD
+@@ -18,37 +18,6 @@
+     default_visibility = ["//visibility:public"],
+ )
+ 
+-go_library(
+-    name = "entityrelationship",
+-    srcs = [
+-        "collection.go",
+-        "collection_builder.go",
+-        "entity.go",
+-        "fragments.go",
+-        "relationship.go",
+-    ],
+-    importpath = "outernetcouncil.org/nmts/v2alpha/lib/entityrelationship",
+-    deps = [
+-        "//v2alpha/proto:nmts_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-    ],
+-)
+-
+-go_test(
+-    name = "entityrelationship_test",
+-    srcs = [
+-        "entity_test.go",
+-        "fragments_test.go",
+-    ],
+-    deps = [
+-        ":entityrelationship",
+-        "//v2alpha/proto:nmts_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-    ],
+-)
+-
+ # Benchmarks-only sibling of :entityrelationship_test, routed to the Pool=bench
+ # Buildbarn executors and published to Bencher. Written out longhand rather
+ # than via //bazel/bench:defs.bzl because nmts is a separate Bazel module
+@@ -82,5 +51,36 @@
+         ":entityrelationship",
+         "//v2alpha/proto:nmts_go_proto",
+         "@org_golang_google_protobuf//encoding/prototext",
++    ],
++)
++
++go_library(
++    name = "entityrelationship",
++    srcs = [
++        "collection.go",
++        "collection_builder.go",
++        "entity.go",
++        "fragments.go",
++        "relationship.go",
++    ],
++    importpath = "outernetcouncil.org/nmts/v2alpha/lib/entityrelationship",
++    deps = [
++        "//v2alpha/proto:nmts_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
++    ],
++)
++
++go_test(
++    name = "entityrelationship_test",
++    srcs = [
++        "entity_test.go",
++        "fragments_test.go",
++    ],
++    deps = [
++        ":entityrelationship",
++        "//v2alpha/proto:nmts_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
+     ],
+ )
+--- a/v2alpha/lib/graph/BUILD
++++ b/v2alpha/lib/graph/BUILD
+@@ -18,41 +18,6 @@
+     default_visibility = ["//visibility:public"],
+ )
+ 
+-go_library(
+-    name = "graph",
+-    srcs = [
+-        "graph.go",
+-        "traverse.go",
+-    ],
+-    importpath = "outernetcouncil.org/nmts/v2alpha/lib/graph",
+-    deps = [
+-        "//v2alpha/lib/entityrelationship",
+-        "//v2alpha/proto:nmts_go_proto",
+-        "@com_github_deckarep_golang_set_v3//:golang-set",
+-        "@com_github_samber_lo//:lo",
+-    ],
+-)
+-
+-go_test(
+-    name = "graph_test",
+-    srcs = [
+-        "graph_test.go",
+-        "traverse_test.go",
+-    ],
+-    embed = [":graph"],
+-    deps = [
+-        "//v2alpha/lib/entityrelationship",
+-        "//v2alpha/proto:nmts_go_proto",
+-        "//v2alpha/proto/ek/logical:logical_go_proto",
+-        "@com_github_deckarep_golang_set_v3//:golang-set",
+-        "@com_github_google_go_cmp//cmp",
+-        "@com_github_samber_lo//:lo",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-        "@org_golang_google_protobuf//testing/protocmp",
+-    ],
+-)
+-
+ # Benchmarks-only sibling of :graph_test, routed to the Pool=bench Buildbarn
+ # executors and published to Bencher. Written out longhand, not via
+ # //bazel/bench:defs.bzl because nmts is a separate Bazel module
+@@ -85,6 +50,41 @@
+         "no-cache",
+         "no_ci_pipeline",
+     ],
++    deps = [
++        "//v2alpha/lib/entityrelationship",
++        "//v2alpha/proto:nmts_go_proto",
++        "//v2alpha/proto/ek/logical:logical_go_proto",
++        "@com_github_deckarep_golang_set_v3//:golang-set",
++        "@com_github_google_go_cmp//cmp",
++        "@com_github_samber_lo//:lo",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
++        "@org_golang_google_protobuf//testing/protocmp",
++    ],
++)
++
++go_library(
++    name = "graph",
++    srcs = [
++        "graph.go",
++        "traverse.go",
++    ],
++    importpath = "outernetcouncil.org/nmts/v2alpha/lib/graph",
++    deps = [
++        "//v2alpha/lib/entityrelationship",
++        "//v2alpha/proto:nmts_go_proto",
++        "@com_github_deckarep_golang_set_v3//:golang-set",
++        "@com_github_samber_lo//:lo",
++    ],
++)
++
++go_test(
++    name = "graph_test",
++    srcs = [
++        "graph_test.go",
++        "traverse_test.go",
++    ],
++    embed = [":graph"],
+     deps = [
+         "//v2alpha/lib/entityrelationship",
+         "//v2alpha/proto:nmts_go_proto",
+--- a/v2alpha/proto/core/BUILD
++++ b/v2alpha/proto/core/BUILD
+@@ -100,15 +100,6 @@
+     ],
+ )
+ 
+-go_test(
+-    name = "core_test",
+-    srcs = ["packet_test.go"],
+-    deps = [
+-        ":core_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-    ],
+-)
+-
+ ts_proto_library(
+     name = "classifier_ts_proto",
+     # Don't attempt to add source files.
+@@ -142,5 +133,14 @@
+         "//v2alpha/proto/types/ieee:ieee802_ts_proto",
+         "//v2alpha/proto/types/ietf:common_ts_proto",
+         "//v2alpha/proto/types/ietf:inet_ts_proto",
++    ],
++)
++
++go_test(
++    name = "core_test",
++    srcs = ["packet_test.go"],
++    deps = [
++        ":core_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
+     ],
+ )

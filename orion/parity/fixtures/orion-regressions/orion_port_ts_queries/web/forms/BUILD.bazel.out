@@ -1,0 +1,11 @@
+load("//tools:widgets.bzl", "class_manifest", "widget_lib")
+
+widget_lib(
+    name = "lib",
+    srcs = ["input.ts"],
+)
+
+class_manifest(
+    name = "classes",
+    outs = ["Input.json"],
+)

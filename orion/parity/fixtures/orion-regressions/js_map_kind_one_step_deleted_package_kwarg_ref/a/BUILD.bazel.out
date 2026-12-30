@@ -1,0 +1,7 @@
+load("//:macros.bzl", "with_rule")
+load("//:my.bzl", "my_ts")
+
+with_rule(
+    name = "b",
+    rule = my_ts,
+)

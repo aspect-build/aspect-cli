@@ -1,0 +1,11 @@
+load("@acme_tools//:runner.bzl", "tool_runner")
+
+tool_runner(
+    name = "run",
+    srcs = ["a/run.tool"],
+)
+
+tool_runner(
+    name = "run",
+    srcs = ["b/run.tool"],
+)

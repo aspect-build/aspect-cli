@@ -1,0 +1,2 @@
+# gazelle:buf_breaking_mode sideways
+# gazelle:buf_breaking_exclude_imports maybe

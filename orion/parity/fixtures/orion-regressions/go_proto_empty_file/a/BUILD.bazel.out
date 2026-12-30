@@ -1,0 +1,24 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+
+proto_library(
+    name = "x_proto",
+    srcs = ["x.proto"],
+    visibility = ["//visibility:public"],
+)
+
+go_proto_library(
+    name = "x_go_proto",
+    importpath = "example.com/m/a",
+    proto = ":x_proto",
+    visibility = ["//visibility:public"],
+)
+
+go_library(
+    name = "a",
+    srcs = ["a.go"],
+    embed = [":x_go_proto"],
+    importpath = "example.com/m/a",
+    visibility = ["//visibility:public"],
+)

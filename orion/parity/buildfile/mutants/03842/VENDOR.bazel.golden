@@ -1,0 +1,16 @@
+# keep
+bazel_dep(
+    name = r"apple_support",
+    version = "2.11.0",
+)
+
+bazel_dep(
+    name = "rules\204_cc\t",  # note
+    version = "0.1.1",
+)
+# Register direct and transitive dependencies
+
+#
+load_conan_dependencies = use_extension("//conan:conan_deps_module_extension.bzl", r"conan_extension")
+
+# TODO: x

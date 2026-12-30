@@ -1,0 +1,6 @@
+# aspect:test_glob_srcs none
+
+glob_lib(
+    name = "lib",
+    srcs = ["a.txt"] + glob(["*.md"]),  # keep
+)

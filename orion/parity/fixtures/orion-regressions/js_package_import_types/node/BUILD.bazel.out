@@ -1,0 +1,14 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "node",
+    srcs = [
+        "a.ts",
+        "b.ts",
+    ],
+    deps = [
+        "//:node_modules/@types/jquery",
+        "//:node_modules/@types/node",
+        "//:node_modules/jquery",
+    ],
+)

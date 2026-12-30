@@ -1,0 +1,11 @@
+load("@acme_lint//:defs.bzl", "lint_test")
+
+filegroup(
+    name = "after",
+    srcs = ["b.txt"],
+)
+
+lint_test(
+    name = "lint",
+    srcs = ["a.txt"],
+)

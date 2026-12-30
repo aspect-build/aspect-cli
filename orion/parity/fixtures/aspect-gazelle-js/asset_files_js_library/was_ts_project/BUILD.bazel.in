@@ -1,0 +1,10 @@
+# index.ts was removed, so this target becomes a js_library: its generated
+# assets are removed and the js_asset_files match logo.svg is a src.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "was_ts_project",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],
+)

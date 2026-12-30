@@ -1,0 +1,1 @@
+gazelle: %WORKSPACEPATH%/app/BUILD.bazel:6.27-17.7: could not merge expression: expression could not be matched: dict key contains unknown platform: "//platforms/linux_x86"

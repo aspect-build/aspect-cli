@@ -1,0 +1,9 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -20,3 +20,4 @@
+     hub = "python_deps",
+     venvs = ["bazel_ide"],
+ )
++# gazelle:generation_mode update_only
+--- /dev/null
++++ b/examples/types1_test.cc

@@ -1,0 +1,15 @@
+
+
+    
+"""
+Doc string
+"""
+
+
+func(
+   )
+load(":bar.bzl",  # note
+ "func", "func")
+type Pair[  # TODO: x
+K, V] = dict[K, list  # TODO: x
+[V]] | None

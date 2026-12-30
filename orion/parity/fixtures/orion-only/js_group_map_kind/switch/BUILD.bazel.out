@@ -1,0 +1,13 @@
+load("//tools:jest.bzl", "jest_test")
+load("//tools:vitest.bzl", "vitest_test")
+
+# The group switches kind in place: the old mapping stays until no rule of its
+# kind is left, so the existing jest_test takes the new kind.
+# gazelle:map_kind ts_project:{dirname}_tests jest_test //tools:jest.bzl
+# gazelle:map_kind ts_project:{dirname}_tests vitest_test //tools:vitest.bzl
+
+vitest_test(
+    name = "switch_tests",
+    testonly = True,
+    srcs = ["s.spec.ts"],
+)

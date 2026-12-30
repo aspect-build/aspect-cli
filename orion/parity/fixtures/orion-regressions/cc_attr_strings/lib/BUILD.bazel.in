@@ -1,0 +1,16 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+genrule(
+    name = "gen",
+    outs = ["gen.cc"],
+    cmd = "echo 'int gen() { return 0; }' > $@",
+)
+
+cc_library(
+    name = "lib",
+    srcs = [
+        "gen.cc",
+        "lib.cc",
+        EXTRA,
+    ],
+)

@@ -1,0 +1,2 @@
+use_generate_language("sa.axl", "sa")
+use_generate_language("sb.axl", "sb")

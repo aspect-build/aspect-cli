@@ -1,0 +1,2 @@
+# js_ignore_imports drops an inherited declared import.
+# gazelle:js_ignore_imports ./l10n.yml

@@ -1,0 +1,10 @@
+--- a/tools/network_infrastructure_maintenance/internal/audit/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/audit/BUILD.bazel
+@@ -32,7 +32,6 @@
+ 
+ go_test(
+     name = "audit_test",
+-    size = "small",
+     srcs = ["audit_test.go"],
+     embed = [":audit"],
+     deps = ["//tools/network_infrastructure_maintenance/internal/netbox"],

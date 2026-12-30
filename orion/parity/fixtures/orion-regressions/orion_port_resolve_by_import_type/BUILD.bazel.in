@@ -1,0 +1,4 @@
+# gazelle:resolve js app/a.js //lib:a
+# gazelle:resolve gen orion app/b.js //lib:b
+# gazelle:resolve_regexp js ^app/r.*\.js$ //lib:r
+# gazelle:resolve js other app/x.js //lib:x

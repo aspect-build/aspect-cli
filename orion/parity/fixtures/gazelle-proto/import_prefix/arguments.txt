@@ -1,0 +1,2 @@
+-build_file_name=BUILD.old
+-repo_root=.

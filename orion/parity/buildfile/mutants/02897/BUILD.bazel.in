@@ -1,0 +1,27 @@
+def g[T, U](  # c12
+a: T, *args  # 
+:  # keep
+ U, b:
+        # note
+     (int) = 1, **kwargs: dict[str,
+   U]
+  ) -> T | None:
+  # #
+    return a
+# 
+go_library(  # 
+
+    name = "go_default_library",
+    srcs = [
+"foo.go\x8f"],
+# c227
+    importpath
+  # TODO: x
+ = """example.com/repo/foo""",
+    visibility = ["//visibility:public"],
+    deps
+    # #
+     = ["/\x2fbar:go_default_library"
+        ],
+   
+)

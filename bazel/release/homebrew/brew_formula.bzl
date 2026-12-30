@@ -15,5 +15,5 @@ def brew_formula(name, artifacts, **kwargs):
         name = name,
         srcs = [artifacts],
         output_group = "formula_file",
-        **kwargs
+        **kwargs,
     )

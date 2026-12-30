@@ -1,0 +1,4 @@
+filegroup(
+    name = "stale",
+    srcs = ["a.txt"],
+)

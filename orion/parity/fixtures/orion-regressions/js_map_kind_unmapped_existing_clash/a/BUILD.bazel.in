@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:map_kind ts_project my_ts //:my.bzl
+
+ts_project(
+    name = "a",
+    srcs = ["lib.ts"],
+)

@@ -1,0 +1,17 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      jquery:
+        specifier: 3.6.1
+        version: 3.6.1
+    devDependencies:
+      '@types/jquery':
+        specifier: 3.6.1
+        version: 3.6.1

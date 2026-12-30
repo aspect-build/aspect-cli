@@ -1,0 +1,10 @@
+--- a/tests/BUILD.bazel
++++ b/tests/BUILD.bazel
+@@ -3,7 +3,6 @@
+ go_test(
+     name = "tests_test",
+     srcs = ["import_snippets_test.go"],
+-    data = ["//:.github/scripts/import_snippets.sh"],
+     deps = [
+         "@com_github_stretchr_testify//assert",
+         "@com_github_stretchr_testify//require",

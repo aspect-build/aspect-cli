@@ -1,0 +1,10 @@
+--- a/policycheck/BUILD.bazel
++++ b/policycheck/BUILD.bazel
+@@ -16,6 +16,7 @@
+ 
+ # Publicly visible: relying parties outside this repository check their own
+ # corpora of tlog-proofs against candidate policies using this package.
++
+ go_library(
+     name = "policycheck",
+     srcs = [

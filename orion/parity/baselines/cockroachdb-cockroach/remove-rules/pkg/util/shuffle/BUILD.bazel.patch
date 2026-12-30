@@ -1,0 +1,1352 @@
+--- a/build/bazelutil/cc/BUILD.bazel
++++ b/build/bazelutil/cc/BUILD.bazel
+@@ -1,3 +1,5 @@
++load("@rules_cc//cc:defs.bzl", "cc_library")
++
+ cc_library(
+     name = "resolver_compat",
+     srcs = ["res_compat.c"],
+--- a/pkg/acceptance/cluster/BUILD.bazel
++++ b/pkg/acceptance/cluster/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "cluster",
+--- a/pkg/backup/backuppb/BUILD.bazel
++++ b/pkg/backup/backuppb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "backuppb_proto",
+--- a/pkg/blobs/blobspb/BUILD.bazel
++++ b/pkg/blobs/blobspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "blobspb_proto",
+--- a/pkg/build/BUILD.bazel
++++ b/pkg/build/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "build",
+--- a/pkg/build/bazel/BUILD.bazel
++++ b/pkg/build/bazel/BUILD.bazel
+@@ -2,7 +2,10 @@
+ 
+ go_library(
+     name = "bazel",
+-    srcs = ["bazel.go"],
++    srcs = [
++        "bazel.go",
++        "non_bazel.go",
++    ],
+     importpath = "github.com/cockroachdb/cockroach/pkg/build/bazel",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/build/bazel/bes/BUILD.bazel
++++ b/pkg/build/bazel/bes/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ # gazelle:exclude **/empty.go
+ # gazelle:resolve proto proto src/main/protobuf/command_line.proto //pkg/build/bazel/bes/command_line:command_line_proto
+--- a/pkg/build/bazel/bes/command_line/BUILD.bazel
++++ b/pkg/build/bazel/bes/command_line/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ # gazelle:proto_strip_import_prefix /pkg/build/bazel/bes/command_line
+ # gazelle:proto_import_prefix src/main/protobuf
+--- a/pkg/build/bazel/bes/failure_details/BUILD.bazel
++++ b/pkg/build/bazel/bes/failure_details/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ # gazelle:proto_strip_import_prefix /pkg/build/bazel/bes/failure_details
+ # gazelle:proto_import_prefix src/main/protobuf
+--- a/pkg/build/bazel/bes/invocation_policy/BUILD.bazel
++++ b/pkg/build/bazel/bes/invocation_policy/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ # gazelle:proto_strip_import_prefix /pkg/build/bazel/bes/invocation_policy
+ # gazelle:proto_import_prefix src/main/protobuf
+--- a/pkg/build/bazel/bes/option_filters/BUILD.bazel
++++ b/pkg/build/bazel/bes/option_filters/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ # gazelle:proto_strip_import_prefix /pkg/build/bazel/bes/option_filters/
+ # gazelle:proto_import_prefix src/main/protobuf
+--- a/pkg/ccl/changefeedccl/cdcprogresspb/BUILD.bazel
++++ b/pkg/ccl/changefeedccl/cdcprogresspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "cdcprogresspb_proto",
+--- a/pkg/ccl/changefeedccl/changefeedpb/BUILD.bazel
++++ b/pkg/ccl/changefeedccl/changefeedpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "changefeedpb_proto",
+--- a/pkg/ccl/schemachangerccl/BUILD.bazel
++++ b/pkg/ccl/schemachangerccl/BUILD.bazel
+@@ -1,5 +1,5 @@
+-load("//pkg/sql/schemachanger/sctest/sctestgen:gen.bzl", "sctest_gen")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("//pkg/sql/schemachanger/sctest/sctestgen:gen.bzl", "sctest_gen")
+ 
+ go_library(
+     name = "schemachangerccl",
+--- a/pkg/changefeed/changefeedpb/BUILD.bazel
++++ b/pkg/changefeed/changefeedpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "checkpointpb",
+--- a/pkg/cloud/cloudpb/BUILD.bazel
++++ b/pkg/cloud/cloudpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "cloudpb_proto",
+--- a/pkg/cloud/externalconn/connectionpb/BUILD.bazel
++++ b/pkg/cloud/externalconn/connectionpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "connectionpb_proto",
+--- a/pkg/clusterversion/BUILD.bazel
++++ b/pkg/clusterversion/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "clusterversion",
+--- a/pkg/cmd/mirror/npm/BUILD.bazel
++++ b/pkg/cmd/mirror/npm/BUILD.bazel
+@@ -1,5 +1,5 @@
+-load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+ load("@bazel_skylib//rules:native_binary.bzl", "native_test")
++load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+ 
+ go_binary(
+     name = "mirror_npm_dependencies",
+--- a/pkg/config/BUILD.bazel
++++ b/pkg/config/BUILD.bazel
+@@ -1,8 +1,8 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+-load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
++load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ go_library(
+     name = "config",
+--- a/pkg/config/zonepb/BUILD.bazel
++++ b/pkg/config/zonepb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "zonepb",
+--- a/pkg/crosscluster/logical/txnpb/BUILD.bazel
++++ b/pkg/crosscluster/logical/txnpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "txnpb_proto",
+--- a/pkg/geo/geopb/BUILD.bazel
++++ b/pkg/geo/geopb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "geopb",
+--- a/pkg/geo/mvt/BUILD.bazel
++++ b/pkg/geo/mvt/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "mvt_proto",
+--- a/pkg/gossip/BUILD.bazel
++++ b/pkg/gossip/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "gossip",
+--- a/pkg/inspectz/inspectzpb/BUILD.bazel
++++ b/pkg/inspectz/inspectzpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "inspectzpb_proto",
+--- a/pkg/jobs/jobspb/BUILD.bazel
++++ b/pkg/jobs/jobspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "jobspb",
+--- a/pkg/keyvisualizer/keyvispb/BUILD.bazel
++++ b/pkg/keyvisualizer/keyvispb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "keyvispb_proto",
+--- a/pkg/kv/bulk/bulkpb/BUILD.bazel
++++ b/pkg/kv/bulk/bulkpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "bulkpb_proto",
+--- a/pkg/kv/kvnemesis/BUILD.bazel
++++ b/pkg/kv/kvnemesis/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "kvnemesis",
+--- a/pkg/kv/kvpb/BUILD.bazel
++++ b/pkg/kv/kvpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ load(":gen.bzl", "batch_gen")
+--- a/pkg/kv/kvserver/BUILD.bazel
++++ b/pkg/kv/kvserver/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
+ 
+ go_library(
+--- a/pkg/kv/kvserver/allocator/mmaprototype/mmasnappb/BUILD.bazel
++++ b/pkg/kv/kvserver/allocator/mmaprototype/mmasnappb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "mmasnappb_proto",
+--- a/pkg/kv/kvserver/closedts/ctpb/BUILD.bazel
++++ b/pkg/kv/kvserver/closedts/ctpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "ctpb",
+--- a/pkg/kv/kvserver/closedts/sidetransport/BUILD.bazel
++++ b/pkg/kv/kvserver/closedts/sidetransport/BUILD.bazel
+@@ -1,5 +1,5 @@
+-load("//build:STRINGER.bzl", "stringer")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("//build:STRINGER.bzl", "stringer")
+ 
+ go_library(
+     name = "sidetransport",
+--- a/pkg/kv/kvserver/concurrency/BUILD.bazel
++++ b/pkg/kv/kvserver/concurrency/BUILD.bazel
+@@ -1,5 +1,5 @@
+-load("//pkg/util/interval/generic:gen.bzl", "gen_interval_btree")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("//pkg/util/interval/generic:gen.bzl", "gen_interval_btree")
+ 
+ go_library(
+     name = "concurrency",
+--- a/pkg/kv/kvserver/concurrency/isolation/BUILD.bazel
++++ b/pkg/kv/kvserver/concurrency/isolation/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "isolation_proto",
+--- a/pkg/kv/kvserver/concurrency/lock/BUILD.bazel
++++ b/pkg/kv/kvserver/concurrency/lock/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "lock",
+--- a/pkg/kv/kvserver/concurrency/poison/BUILD.bazel
++++ b/pkg/kv/kvserver/concurrency/poison/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "poison_proto",
+--- a/pkg/kv/kvserver/kvflowcontrol/kvflowcontrolpb/BUILD.bazel
++++ b/pkg/kv/kvserver/kvflowcontrol/kvflowcontrolpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "kvflowcontrolpb_proto",
+--- a/pkg/kv/kvserver/kvflowcontrol/kvflowinspectpb/BUILD.bazel
++++ b/pkg/kv/kvserver/kvflowcontrol/kvflowinspectpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_proto_library(
+     name = "kvflowinspectpb_go_proto",
+--- a/pkg/kv/kvserver/kvserverpb/BUILD.bazel
++++ b/pkg/kv/kvserver/kvserverpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "kvserverpb",
+--- a/pkg/kv/kvserver/kvstorage/wag/wagpb/BUILD.bazel
++++ b/pkg/kv/kvserver/kvstorage/wag/wagpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "wagpb_proto",
+--- a/pkg/kv/kvserver/liveness/livenesspb/BUILD.bazel
++++ b/pkg/kv/kvserver/liveness/livenesspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "livenesspb",
+--- a/pkg/kv/kvserver/loqrecovery/loqrecoverypb/BUILD.bazel
++++ b/pkg/kv/kvserver/loqrecovery/loqrecoverypb/BUILD.bazel
+@@ -2,8 +2,8 @@
+ 
+ # gazelle:go_grpc_compilers //pkg/cmd/protoc-gen-gogoroach:protoc-gen-gogoroach_grpc_compiler,  @com_github_grpc_ecosystem_grpc_gateway//protoc-gen-grpc-gateway:go_gen_grpc_gateway
+ 
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "loqrecoverypb_proto",
+--- a/pkg/kv/kvserver/protectedts/ptpb/BUILD.bazel
++++ b/pkg/kv/kvserver/protectedts/ptpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "ptpb_proto",
+--- a/pkg/kv/kvserver/protectedts/ptstorage/BUILD.bazel
++++ b/pkg/kv/kvserver/protectedts/ptstorage/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "ptstorage",
+--- a/pkg/kv/kvserver/rangelog/internal/rangelogtestpb/BUILD.bazel
++++ b/pkg/kv/kvserver/rangelog/internal/rangelogtestpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "rangelogtestpb_proto",
+--- a/pkg/kv/kvserver/readsummary/rspb/BUILD.bazel
++++ b/pkg/kv/kvserver/readsummary/rspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "rspb_proto",
+--- a/pkg/kv/kvserver/spanlatch/BUILD.bazel
++++ b/pkg/kv/kvserver/spanlatch/BUILD.bazel
+@@ -1,5 +1,5 @@
+-load("//pkg/util/interval/generic:gen.bzl", "gen_interval_btree")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("//pkg/util/interval/generic:gen.bzl", "gen_interval_btree")
+ 
+ go_library(
+     name = "spanlatch",
+--- a/pkg/kv/kvserver/storeliveness/storelivenesspb/BUILD.bazel
++++ b/pkg/kv/kvserver/storeliveness/storelivenesspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "storelivenesspb_proto",
+--- a/pkg/multitenant/mtinfopb/BUILD.bazel
++++ b/pkg/multitenant/mtinfopb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "mtinfopb",
+--- a/pkg/multitenant/tenantcapabilitiespb/BUILD.bazel
++++ b/pkg/multitenant/tenantcapabilitiespb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
+ 
+ proto_library(
+--- a/pkg/raft/raftpb/BUILD.bazel
++++ b/pkg/raft/raftpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "raftpb_proto",
+--- a/pkg/repstream/streampb/BUILD.bazel
++++ b/pkg/repstream/streampb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "streampb_proto",
+--- a/pkg/revlog/revlogpb/BUILD.bazel
++++ b/pkg/revlog/revlogpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "revlogpb_proto",
+--- a/pkg/roachpb/BUILD.bazel
++++ b/pkg/roachpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+--- a/pkg/rpc/BUILD.bazel
++++ b/pkg/rpc/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test", "gomock")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "rpc",
+--- a/pkg/rpc/rpcpb/BUILD.bazel
++++ b/pkg/rpc/rpcpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "rpcpb_proto",
+--- a/pkg/server/diagnostics/diagnosticspb/BUILD.bazel
++++ b/pkg/server/diagnostics/diagnosticspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "diagnosticspb_proto",
+--- a/pkg/server/license/licensepb/BUILD.bazel
++++ b/pkg/server/license/licensepb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "licensepb_proto",
+--- a/pkg/server/status/statuspb/BUILD.bazel
++++ b/pkg/server/status/statuspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "statuspb_proto",
+--- a/pkg/settings/BUILD.bazel
++++ b/pkg/settings/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "settings",
+--- a/pkg/spanconfig/spanconfigstore/BUILD.bazel
++++ b/pkg/spanconfig/spanconfigstore/BUILD.bazel
+@@ -1,5 +1,5 @@
+-load("//pkg/util/interval/generic:gen.bzl", "gen_interval_btree")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("//pkg/util/interval/generic:gen.bzl", "gen_interval_btree")
+ 
+ go_library(
+     name = "spanconfigstore",
+--- a/pkg/sql/appstatspb/BUILD.bazel
++++ b/pkg/sql/appstatspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "appstatspb",
+--- a/pkg/sql/bulksst/BUILD.bazel
++++ b/pkg/sql/bulksst/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "bulksst_proto",
+--- a/pkg/sql/catalog/catenumpb/BUILD.bazel
++++ b/pkg/sql/catalog/catenumpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ proto_library(
+--- a/pkg/sql/catalog/catpb/BUILD.bazel
++++ b/pkg/sql/catalog/catpb/BUILD.bazel
+@@ -1,8 +1,8 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+-load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
++load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ proto_library(
+     name = "catpb_proto",
+--- a/pkg/sql/catalog/descpb/BUILD.bazel
++++ b/pkg/sql/catalog/descpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+--- a/pkg/sql/catalog/externalcatalog/externalpb/BUILD.bazel
++++ b/pkg/sql/catalog/externalcatalog/externalpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "externalpb_proto",
+--- a/pkg/sql/catalog/fetchpb/BUILD.bazel
++++ b/pkg/sql/catalog/fetchpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "fetchpb",
+--- a/pkg/sql/catalog/schematelemetry/schematelemetrycontroller/BUILD.bazel
++++ b/pkg/sql/catalog/schematelemetry/schematelemetrycontroller/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "schematelemetrycontroller_proto",
+--- a/pkg/sql/colexec/BUILD.bazel
++++ b/pkg/sql/colexec/BUILD.bazel
+@@ -1,7 +1,7 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("//pkg/sql/colexecop:EXECGEN.bzl", "eg_go_filegroup", "gen_eg_go_rules")
+-load(":COLEXEC.bzl", "gen_sort_partitioner_rule")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
++load(":COLEXEC.bzl", "gen_sort_partitioner_rule")
+ 
+ go_library(
+     name = "colexec",
+--- a/pkg/sql/colexec/colexecprojconst/BUILD.bazel
++++ b/pkg/sql/colexec/colexecprojconst/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+-load("//pkg/sql/colexecop:EXECGEN.bzl", "eg_go_filegroup", "gen_eg_go_rules")
+ load("//pkg/sql/colexec:COLEXEC.bzl", "gen_default_cmp_proj_const_rule")
++load("//pkg/sql/colexecop:EXECGEN.bzl", "eg_go_filegroup", "gen_eg_go_rules")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ go_library(
+--- a/pkg/sql/contentionpb/BUILD.bazel
++++ b/pkg/sql/contentionpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "contentionpb",
+--- a/pkg/sql/execinfrapb/BUILD.bazel
++++ b/pkg/sql/execinfrapb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ go_library(
+--- a/pkg/sql/hintpb/BUILD.bazel
++++ b/pkg/sql/hintpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "hintpb_proto",
+--- a/pkg/sql/inspect/inspectpb/BUILD.bazel
++++ b/pkg/sql/inspect/inspectpb/BUILD.bazel
+@@ -1,8 +1,8 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+-load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
++load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ proto_library(
+     name = "inspectpb_proto",
+--- a/pkg/sql/inverted/BUILD.bazel
++++ b/pkg/sql/inverted/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ go_library(
+--- a/pkg/sql/lex/BUILD.bazel
++++ b/pkg/sql/lex/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ go_library(
+--- a/pkg/sql/pgwire/pgerror/BUILD.bazel
++++ b/pkg/sql/pgwire/pgerror/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "pgerror",
+--- a/pkg/sql/protoreflect/gprototest/BUILD.bazel
++++ b/pkg/sql/protoreflect/gprototest/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "gprototest_proto",
+--- a/pkg/sql/protoreflect/test/BUILD.bazel
++++ b/pkg/sql/protoreflect/test/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "protoreflecttest_proto",
+--- a/pkg/sql/rowenc/rowencpb/BUILD.bazel
++++ b/pkg/sql/rowenc/rowencpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "rowencpb_proto",
+--- a/pkg/sql/schemachanger/scpb/BUILD.bazel
++++ b/pkg/sql/schemachanger/scpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "scpb",
+--- a/pkg/sql/sem/idxtype/BUILD.bazel
++++ b/pkg/sql/sem/idxtype/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ proto_library(
+--- a/pkg/sql/sem/semenumpb/BUILD.bazel
++++ b/pkg/sql/sem/semenumpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "semenumpb_proto",
+--- a/pkg/sql/sessiondatapb/BUILD.bazel
++++ b/pkg/sql/sessiondatapb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "sessiondatapb",
+--- a/pkg/sql/sqlstats/insightspb/BUILD.bazel
++++ b/pkg/sql/sqlstats/insightspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "insightspb",
+--- a/pkg/sql/sqlstats/persistedsqlstats/BUILD.bazel
++++ b/pkg/sql/sqlstats/persistedsqlstats/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "persistedsqlstats",
+--- a/pkg/sql/stats/BUILD.bazel
++++ b/pkg/sql/stats/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "stats",
+--- a/pkg/sql/types/BUILD.bazel
++++ b/pkg/sql/types/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//pkg/testutils:buildutil/buildutil.bzl", "disallowed_imports_test")
+ 
+ go_library(
+--- a/pkg/sql/vecindex/cspann/BUILD.bazel
++++ b/pkg/sql/vecindex/cspann/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ filegroup(
+     name = "datasets",
+--- a/pkg/sql/vecindex/cspann/memstore/BUILD.bazel
++++ b/pkg/sql/vecindex/cspann/memstore/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "memstore",
+--- a/pkg/sql/vecindex/cspann/quantize/BUILD.bazel
++++ b/pkg/sql/vecindex/cspann/quantize/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "quantize_proto",
+--- a/pkg/sql/vecindex/vecpb/BUILD.bazel
++++ b/pkg/sql/vecindex/vecpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "vecpb_proto",
+--- a/pkg/sql/vecindex/vecstore/vecstorepb/BUILD.bazel
++++ b/pkg/sql/vecindex/vecstore/vecstorepb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "vecstorepb_proto",
+--- a/pkg/storage/enginepb/BUILD.bazel
++++ b/pkg/storage/enginepb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "enginepb_proto",
+--- a/pkg/testutils/grpcutils/BUILD.bazel
++++ b/pkg/testutils/grpcutils/BUILD.bazel
+@@ -1,7 +1,8 @@
+-# gazelle:go_grpc_compilers //pkg/cmd/protoc-gen-gogoroach:protoc-gen-gogoroach_grpc_compiler
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++
++# gazelle:go_grpc_compilers //pkg/cmd/protoc-gen-gogoroach:protoc-gen-gogoroach_grpc_compiler
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "grpcutils_proto",
+--- a/pkg/testutils/lint/BUILD.bazel
++++ b/pkg/testutils/lint/BUILD.bazel
+@@ -1,6 +1,6 @@
+-exports_files(["testdata/errcheck_excludes.txt"])
+-
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(["testdata/errcheck_excludes.txt"])
+ 
+ # gazelle:build_tags lint
+ # gazelle:build_tags nightly
+--- a/pkg/testutils/lint/passes/errcheck/BUILD.bazel
++++ b/pkg/testutils/lint/passes/errcheck/BUILD.bazel
+@@ -2,7 +2,10 @@
+ 
+ go_library(
+     name = "errcheck",
+-    srcs = ["errcheck.go"],
++    srcs = [
++        "errcheck.go",
++        "errcheck_no_bazel.go",
++    ],
+     embedsrcs = ["errcheck_excludes.txt"],
+     importpath = "github.com/cockroachdb/cockroach/pkg/testutils/lint/passes/errcheck",
+     visibility = ["//visibility:public"],
+--- a/pkg/testutils/lint/passes/shadow/BUILD.bazel
++++ b/pkg/testutils/lint/passes/shadow/BUILD.bazel
+@@ -2,7 +2,10 @@
+ 
+ go_library(
+     name = "shadow",
+-    srcs = ["shadow.go"],
++    srcs = [
++        "shadow.go",
++        "shadow_no_bazel.go",
++    ],
+     importpath = "github.com/cockroachdb/cockroach/pkg/testutils/lint/passes/shadow",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/ts/catalog/BUILD.bazel
++++ b/pkg/ts/catalog/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "catalog",
+--- a/pkg/ui/workspaces/db-console/ccl/src/js/BUILD.bazel
++++ b/pkg/ui/workspaces/db-console/ccl/src/js/BUILD.bazel
+@@ -1,6 +1,6 @@
++load("@//pkg/ui/workspaces/db-console/src/js:defs.bzl", "protobufjs_library")
+ load("@aspect_rules_js//js:defs.bzl", "js_library")
+ load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+-load("@//pkg/ui/workspaces/db-console/src/js:defs.bzl", "protobufjs_library")
+ load("@npm//:defs.bzl", "npm_link_all_packages")
+ 
+ npm_link_all_packages(name = "node_modules")
+--- a/pkg/ui/workspaces/eslint-plugin-crdb/BUILD.bazel
++++ b/pkg/ui/workspaces/eslint-plugin-crdb/BUILD.bazel
+@@ -1,7 +1,7 @@
+ load("@aspect_rules_js//js:defs.bzl", "js_library")
++load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+ load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+ load("@npm//:defs.bzl", "npm_link_all_packages")
+-load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+ 
+ npm_link_all_packages(name = "node_modules")
+ 
+--- a/pkg/util/BUILD.bazel
++++ b/pkg/util/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "util",
+--- a/pkg/util/admission/BUILD.bazel
++++ b/pkg/util/admission/BUILD.bazel
+@@ -33,6 +33,7 @@
+         "tokens_linear_model.go",
+         "work_queue.go",
+         "yield.go",
++        "yield_nofork.go",
+     ],
+     importpath = "github.com/cockroachdb/cockroach/pkg/util/admission",
+     visibility = ["//visibility:public"],
+--- a/pkg/util/admission/admissionpb/BUILD.bazel
++++ b/pkg/util/admission/admissionpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "admissionpb",
+--- a/pkg/util/ctxutil/BUILD.bazel
++++ b/pkg/util/ctxutil/BUILD.bazel
+@@ -4,9 +4,11 @@
+     name = "ctxutil",
+     srcs = [
+         "canceler_1_20.go",
++        "canceler_1_21.go",
+         "canceler_1_21_bazel.go",
+         "context.go",
+         "context_linkname.go",
++        "context_no_linkname.go",
+         "doc.go",
+         "fast_value.go",
+     ],
+--- a/pkg/util/duration/BUILD.bazel
++++ b/pkg/util/duration/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "duration",
+--- a/pkg/util/gcassist/BUILD.bazel
++++ b/pkg/util/gcassist/BUILD.bazel
+@@ -3,6 +3,7 @@
+ go_library(
+     name = "gcassist",
+     srcs = [
++        "disabled.go",
+         "enabled.go",
+         "gcassist.go",
+     ],
+--- a/pkg/util/goschedstats/BUILD.bazel
++++ b/pkg/util/goschedstats/BUILD.bazel
+@@ -4,6 +4,7 @@
+     name = "goschedstats",
+     srcs = [
+         "runnable.go",
++        "runnable_disabled.go",
+         "runnable_enabled.go",
+     ],
+     importpath = "github.com/cockroachdb/cockroach/pkg/util/goschedstats",
+--- a/pkg/util/grunning/BUILD.bazel
++++ b/pkg/util/grunning/BUILD.bazel
+@@ -3,6 +3,7 @@
+ go_library(
+     name = "grunning",
+     srcs = [
++        "disabled.go",
+         "enabled.go",
+         "grunning.go",
+     ],
+@@ -12,7 +13,10 @@
+ 
+ go_test(
+     name = "grunning_test",
+-    srcs = ["enabled_test.go"],
++    srcs = [
++        "disabled_test.go",
++        "enabled_test.go",
++    ],
+     deps = [
+         ":grunning",
+         "//pkg/testutils/skip",
+--- a/pkg/util/hlc/BUILD.bazel
++++ b/pkg/util/hlc/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "hlc",
+--- a/pkg/util/log/eventpb/BUILD.bazel
++++ b/pkg/util/log/eventpb/BUILD.bazel
+@@ -1,12 +1,12 @@
++load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load(
+     "//pkg/util/log/eventpb:PROTOS.bzl",
+     _EVENTPB_PROTOS = "EVENTPB_PROTOS",
+     _EVENTPB_PROTO_DEPS = "EVENTPB_PROTO_DEPS",
+     _EVENTPB_PROTO_LOCATIONS = "EVENTPB_PROTO_LOCATIONS",
+ )
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+-load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
+ exports_files(_EVENTPB_PROTOS)
+ 
+--- a/pkg/util/log/logpb/BUILD.bazel
++++ b/pkg/util/log/logpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "logpb",
+--- a/pkg/util/metric/BUILD.bazel
++++ b/pkg/util/metric/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "metric",
+--- a/pkg/util/optional/BUILD.bazel
++++ b/pkg/util/optional/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "optional",
+--- a/pkg/util/protoutil/BUILD.bazel
++++ b/pkg/util/protoutil/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "protoutil",
+--- a/pkg/util/rangescanstats/rangescanstatspb/BUILD.bazel
++++ b/pkg/util/rangescanstats/rangescanstatspb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "rangescanstatspb_proto",
+--- a/pkg/util/shuffle/BUILD.bazel
++++ b/pkg/util/shuffle/BUILD.bazel
+@@ -9,7 +9,6 @@
+ 
+ go_test(
+     name = "shuffle_test",
+-    size = "small",
+     srcs = ["shuffle_test.go"],
+     embed = [":shuffle"],
+     deps = ["//pkg/util/leaktest"],
+--- a/pkg/util/timeutil/pgdate/BUILD.bazel
++++ b/pkg/util/timeutil/pgdate/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("//build:STRINGER.bzl", "stringer")
+ 
+ go_library(
+--- a/pkg/util/tracing/tracingpb/BUILD.bazel
++++ b/pkg/util/tracing/tracingpb/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "tracingpb",
+--- a/pkg/util/tracing/tracingservicepb/BUILD.bazel
++++ b/pkg/util/tracing/tracingservicepb/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ proto_library(
+     name = "tracingservicepb_proto",
+--- a/pkg/util/vector/BUILD.bazel
++++ b/pkg/util/vector/BUILD.bazel
+@@ -1,6 +1,6 @@
++load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
+ go_library(
+     name = "vector",
+--- a/pkg/workload/histogram/BUILD.bazel
++++ b/pkg/workload/histogram/BUILD.bazel
+@@ -1,6 +1,6 @@
+-load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
++load("@rules_proto//proto:defs.bzl", "proto_library")
+ 
+ go_library(
+     name = "histogram",

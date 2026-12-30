@@ -1,0 +1,14 @@
+--- a/internal/model/BUILD.bazel
++++ b/internal/model/BUILD.bazel
+@@ -23,11 +23,7 @@
+         "model_test.go",
+         "transform_test.go",
+     ],
+-    data = ["//testdata:examples"],
+     embed = [":model"],
+-    env = {
+-        "TEST_ZSERIO_EXAMPLES": "$(rootpaths //testdata:examples)",
+-    },
+     deps = [
+         "//internal/ast",
+         "@com_github_google_go_cmp//cmp",

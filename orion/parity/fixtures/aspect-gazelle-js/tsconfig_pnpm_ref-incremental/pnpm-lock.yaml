@@ -1,0 +1,17 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  extends:
+    dependencies:
+      '@tsconfig-test/tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  tools: {}

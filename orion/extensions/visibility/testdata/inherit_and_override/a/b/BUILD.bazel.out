@@ -1,0 +1,3 @@
+# gazelle:default_visibility //a:__subpackages__
+
+package(default_visibility = ["//a:__subpackages__"])

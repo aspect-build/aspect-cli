@@ -1,0 +1,2 @@
+gazelle: //a: ":missing.bzl" (//a:missing.bzl) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention.
+gazelle: //a: ":né/u20c1.bzl" (//a:né⃁.bzl) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention.

@@ -1,0 +1,22 @@
+"""A `bundle` of each directory's `.src` files. The core reads the language's on/off directive, `# aspect:bundles enabled|disabled`, also under `# gazelle:`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.src:
+        ctx.targets.add("bundle", "bundle", attrs = {"srcs": [s.path for s in ctx.sources.src]})
+
+bundles = generate.language(
+    name = "bundles",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "bundle",
+            loaded_from = "@acme//rules:bundle.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"src": generate.match.extensions(".src")},
+    generate_rules = _generate,
+)

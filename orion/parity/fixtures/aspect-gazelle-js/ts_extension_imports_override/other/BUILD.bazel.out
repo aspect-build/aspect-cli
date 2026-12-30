@@ -1,0 +1,4 @@
+filegroup(
+    name = "js_override",
+    visibility = ["//visibility:public"],
+)

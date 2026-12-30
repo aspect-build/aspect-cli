@@ -1,0 +1,3661 @@
+--- a/python/examples/agent_dag/BUILD.bazel
++++ b/python/examples/agent_dag/BUILD.bazel
+@@ -3,11 +3,64 @@
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ load("//bazel:codegen.bzl", "agent_kit_client_sdk")
+ 
++agent_kit_agent(
++    name = "DagBuilderAgent",
++    agent = "examples.agent_dag.workflow:DagBuilderAgentWorkflow",
++    description = """
++Describe a job and an OpenAI agent writes a *flow*: a Python script wiring fresh agents into a
++DAG, each set up by the script with its own name, system prompt, tools and model. The script
++lives in your editor, which the agent changes through callback tools. `execute` runs it in Code
++Mode, where each `run_agent` call starts a DagStepAgent subagent. Best driven from the studio UI
++(`just studio`).""",
++    key = "agent-dag",
++    label = "Agent DAG Studio",
++    task_queue = "agent-dag",
++    deps = [":workflow"],
++)
++
++# Step agents are started by a running flow, as its subagents, never as sessions of their own, so
++# the registry does not list one; its schema is for its client SDK.
++agent_kit_agent(
++    name = "DagStepAgent",
++    agent = "examples.agent_dag.step_agent:DagStepAgentWorkflow",
++    deps = [":step_agent"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/agent_dag:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "DagBuilderAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":DagBuilderAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
++# Both agents' typed TypeScript clients, client_sdk/<Agent>.ts:
++# `bazel run //python/examples/agent_dag:client_sdk_update` rewrites them.
++agent_kit_client_sdk(
++    name = "client_sdk",
++    srcs = [
++        "client_sdk/DagBuilderAgent.ts",
++        "client_sdk/DagStepAgent.ts",
++    ],
++    agents = [
++        ":DagBuilderAgent",
++        ":DagStepAgent",
++    ],
++    visibility = [
++        ":__subpackages__",
++        "//typescript:__subpackages__",
++    ],
++)
++
+ py_library(
+     name = "editor_tools",
+     srcs = ["editor_tools.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["//python/temporal_agent_kit:agent"],
+ )
+ 
+@@ -15,7 +68,7 @@
+     name = "models",
+     srcs = ["models.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit/state:__init__",
+         "@pypi//pydantic",
+@@ -26,7 +79,7 @@
+     name = "step_agent",
+     srcs = ["step_agent.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":models",
+         ":step_tools",
+@@ -43,7 +96,7 @@
+     name = "step_tools",
+     srcs = ["step_tools.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":models",
+         "//python/examples/monty:activities",
+@@ -55,7 +108,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":step_agent",
+         ":step_tools",
+@@ -71,7 +124,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":editor_tools",
+         ":models",
+@@ -83,58 +136,5 @@
+         "//python/temporal_agent_kit/ai_sdks/openai_agents",
+         "@pypi//openai_agents",
+         "@pypi//temporalio",
+-    ],
+-)
+-
+-agent_kit_agent(
+-    name = "DagBuilderAgent",
+-    agent = "examples.agent_dag.workflow:DagBuilderAgentWorkflow",
+-    description = """
+-Describe a job and an OpenAI agent writes a *flow*: a Python script wiring fresh agents into a
+-DAG, each set up by the script with its own name, system prompt, tools and model. The script
+-lives in your editor, which the agent changes through callback tools. `execute` runs it in Code
+-Mode, where each `run_agent` call starts a DagStepAgent subagent. Best driven from the studio UI
+-(`just studio`).""",
+-    key = "agent-dag",
+-    label = "Agent DAG Studio",
+-    task_queue = "agent-dag",
+-    deps = [":workflow"],
+-)
+-
+-# Step agents are started by a running flow, as its subagents, never as sessions of their own, so
+-# the registry does not list one; its schema is for its client SDK.
+-agent_kit_agent(
+-    name = "DagStepAgent",
+-    agent = "examples.agent_dag.step_agent:DagStepAgentWorkflow",
+-    deps = [":step_agent"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/agent_dag:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "DagBuilderAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":DagBuilderAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+-)
+-
+-# Both agents' typed TypeScript clients, client_sdk/<Agent>.ts:
+-# `bazel run //python/examples/agent_dag:client_sdk_update` rewrites them.
+-agent_kit_client_sdk(
+-    name = "client_sdk",
+-    srcs = [
+-        "client_sdk/DagBuilderAgent.ts",
+-        "client_sdk/DagStepAgent.ts",
+-    ],
+-    agents = [
+-        ":DagBuilderAgent",
+-        ":DagStepAgent",
+-    ],
+-    visibility = [
+-        ":__subpackages__",
+-        "//typescript:__subpackages__",
+     ],
+ )
+--- a/python/examples/auto_mode/BUILD.bazel
++++ b/python/examples/auto_mode/BUILD.bazel
+@@ -2,11 +2,36 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "AutoModeTravelAgent",
++    agent = "examples.auto_mode.workflow:AutoModeTravelAgentWorkflow",
++    description = """
++The Monty conversational travel agent under AUTO MODE: each gated tool call is first judged
++by Jev against named criteria sets — lookups are approved, bookings are escalated to you, and
++anything Jev isn't sure about comes to you exactly as it would without auto mode.""",
++    key = "auto-mode-travel",
++    label = "Travel agent (Jev Auto mode)",
++    task_queue = "auto-mode-agent",
++    deps = [":workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/auto_mode:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "AutoModeTravelAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":AutoModeTravelAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ agent_kit_module_binary(
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":workflow",
+         "//python/examples/monty:activities",
+@@ -24,7 +49,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/monty:activities",
+         "//python/examples/monty:trip_board",
+@@ -37,29 +62,4 @@
+         "@pypi//pydantic",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "AutoModeTravelAgent",
+-    agent = "examples.auto_mode.workflow:AutoModeTravelAgentWorkflow",
+-    description = """
+-The Monty conversational travel agent under AUTO MODE: each gated tool call is first judged
+-by Jev against named criteria sets — lookups are approved, bookings are escalated to you, and
+-anything Jev isn't sure about comes to you exactly as it would without auto mode.""",
+-    key = "auto-mode-travel",
+-    label = "Travel agent (Jev Auto mode)",
+-    task_queue = "auto-mode-agent",
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/auto_mode:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "AutoModeTravelAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":AutoModeTravelAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+ )
+--- a/python/examples/callback_tools/coding_agent/BUILD.bazel
++++ b/python/examples/callback_tools/coding_agent/BUILD.bazel
+@@ -2,11 +2,37 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "CodingAgent",
++    agent = "examples.callback_tools.coding_agent.workflow:CodingAgentWorkflow",
++    description = """
++A conversational coding agent that works on your project. Ask it to explain code, fix a bug, add a
++feature, write tests, or run a command; an LLM reasons and calls bash / read / write / edit / grep
++/ glob. Those are CALLBACK tools: the agent has no disk of its own, so a client on your machine
++(the OpenCode shim) executes each call — after you approve it — against your local project.""",
++    key = "coding",
++    label = "Coding Agent (Callback Tools)",
++    task_queue = "coding-agent",
++    deps = [":workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/callback_tools/coding_agent:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "CodingAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":CodingAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ py_library(
+     name = "tools",
+     srcs = ["tools.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "@pypi//pydantic",
+@@ -17,7 +43,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":workflow",
+         "//python/temporal_agent_kit:plugin",
+@@ -31,7 +57,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":tools",
+         "//python/temporal_agent_kit:agent",
+@@ -41,30 +67,4 @@
+         "@pypi//google_genai",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "CodingAgent",
+-    agent = "examples.callback_tools.coding_agent.workflow:CodingAgentWorkflow",
+-    description = """
+-A conversational coding agent that works on your project. Ask it to explain code, fix a bug, add a
+-feature, write tests, or run a command; an LLM reasons and calls bash / read / write / edit / grep
+-/ glob. Those are CALLBACK tools: the agent has no disk of its own, so a client on your machine
+-(the OpenCode shim) executes each call — after you approve it — against your local project.""",
+-    key = "coding",
+-    label = "Coding Agent (Callback Tools)",
+-    task_queue = "coding-agent",
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/callback_tools/coding_agent:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "CodingAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":CodingAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+ )
+--- a/python/examples/callback_tools/coding_agent/opencode_shim/BUILD.bazel
++++ b/python/examples/callback_tools/coding_agent/opencode_shim/BUILD.bazel
+@@ -5,38 +5,38 @@
+     name = "_identifiers",
+     srcs = ["_identifiers.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "_time",
+     srcs = ["_time.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+-    name = "backend",
+-    srcs = ["backend.py"],
++    name = "agent_kit_backend",
++    srcs = ["agent_kit_backend.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":_identifiers",
+-        ":_time",
+-        ":state",
+-        "//python/examples/callback_tools/coding_agent/opencode_shim/models:__init__",
++        ":backend",
++        ":local_tools",
++        "@pypi//httpx",
+     ],
+ )
+ 
+ py_library(
+-    name = "agent_kit_backend",
+-    srcs = ["agent_kit_backend.py"],
++    name = "backend",
++    srcs = ["backend.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":backend",
+-        ":local_tools",
+-        "@pypi//httpx",
++        ":_identifiers",
++        ":_time",
++        ":state",
++        "//python/examples/callback_tools/coding_agent/opencode_shim/models:__init__",
+     ],
+ )
+ 
+@@ -44,14 +44,14 @@
+     name = "local_tools",
+     srcs = ["local_tools.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "server",
+     srcs = ["server.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_identifiers",
+         ":_time",
+@@ -67,7 +67,7 @@
+     name = "state",
+     srcs = ["state.py"],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/callback_tools/coding_agent/opencode_shim/models:__init__",
+         "//python/examples/callback_tools/coding_agent/opencode_shim/models:base",
+@@ -79,7 +79,7 @@
+     srcs = ["__main__.py"],
+     imports = ["../../../.."],
+     main = "__main__.py",
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_kit_backend",
+         ":server",
+--- a/python/examples/callback_tools/coding_agent/opencode_shim/models/BUILD.bazel
++++ b/python/examples/callback_tools/coding_agent/opencode_shim/models/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent",
+         ":app",
+@@ -29,7 +29,7 @@
+     name = "agent",
+     srcs = ["agent.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -42,7 +42,7 @@
+     name = "app",
+     srcs = ["app.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":base"],
+ )
+ 
+@@ -50,7 +50,7 @@
+     name = "base",
+     srcs = ["base.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -58,7 +58,7 @@
+     name = "common",
+     srcs = ["common.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         "//python/examples/callback_tools/coding_agent/opencode_shim:_time",
+@@ -71,7 +71,7 @@
+     name = "config",
+     srcs = ["config.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         "@pypi//pydantic",
+@@ -82,7 +82,7 @@
+     name = "diagnostics",
+     srcs = ["diagnostics.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -90,7 +90,7 @@
+     name = "events",
+     srcs = ["events.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":app",
+         ":base",
+@@ -109,7 +109,7 @@
+     name = "file",
+     srcs = ["file.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -121,7 +121,7 @@
+     name = "inputs",
+     srcs = ["inputs.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -134,7 +134,7 @@
+     name = "mcp",
+     srcs = ["mcp.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         "@pypi//pydantic",
+@@ -145,7 +145,7 @@
+     name = "message",
+     srcs = ["message.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -160,7 +160,7 @@
+     name = "parts",
+     srcs = ["parts.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -173,7 +173,7 @@
+     name = "provider",
+     srcs = ["provider.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -185,7 +185,7 @@
+     name = "pty",
+     srcs = ["pty.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":base"],
+ )
+ 
+@@ -193,7 +193,7 @@
+     name = "question",
+     srcs = ["question.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         "@pypi//pydantic",
+@@ -204,7 +204,7 @@
+     name = "session",
+     srcs = ["session.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":common",
+@@ -216,6 +216,6 @@
+     name = "tool_metadata",
+     srcs = ["tool_metadata.py"],
+     imports = ["../../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":common"],
+ )
+--- a/python/examples/callback_tools/wiki_agent/BUILD.bazel
++++ b/python/examples/callback_tools/wiki_agent/BUILD.bazel
+@@ -2,11 +2,38 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "WikiAgent",
++    agent = "examples.callback_tools.wiki_agent.workflow:WikiAgentWorkflow",
++    description = """
++A conversational agent that organizes a tree of Markdown files into a personal wiki. Tell it
++things to remember or ask it to tidy up; an LLM decides when to create, append to, or delete
++notes and calls read_file / write_file / ls / tree / delete_file / grep. Those are CALLBACK
++tools: the agent has no disk of its own, so a thin client on your machine executes each call
++against a local wiki directory and returns the result.""",
++    key = "wiki",
++    label = "Wiki Keeper (Callback Tools)",
++    task_queue = "wiki-agent",
++    deps = [":workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/callback_tools/wiki_agent:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "WikiAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":WikiAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ agent_kit_module_binary(
+     name = "client",
+     srcs = ["client.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//httpx"],
+ )
+ 
+@@ -14,7 +41,7 @@
+     name = "tools",
+     srcs = ["tools.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["//python/temporal_agent_kit:agent"],
+ )
+ 
+@@ -22,7 +49,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":workflow",
+         "//python/temporal_agent_kit:plugin",
+@@ -36,7 +63,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":tools",
+         "//python/temporal_agent_kit:agent",
+@@ -46,31 +73,4 @@
+         "@pypi//google_genai",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "WikiAgent",
+-    agent = "examples.callback_tools.wiki_agent.workflow:WikiAgentWorkflow",
+-    description = """
+-A conversational agent that organizes a tree of Markdown files into a personal wiki. Tell it
+-things to remember or ask it to tidy up; an LLM decides when to create, append to, or delete
+-notes and calls read_file / write_file / ls / tree / delete_file / grep. Those are CALLBACK
+-tools: the agent has no disk of its own, so a thin client on your machine executes each call
+-against a local wiki directory and returns the result.""",
+-    key = "wiki",
+-    label = "Wiki Keeper (Callback Tools)",
+-    task_queue = "wiki-agent",
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/callback_tools/wiki_agent:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "WikiAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":WikiAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+ )
+--- a/python/examples/code_mode_memory/BUILD.bazel
++++ b/python/examples/code_mode_memory/BUILD.bazel
+@@ -2,13 +2,37 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "CodeModeMemoryAgent",
++    agent = "examples.code_mode_memory.workflow:CodeModeMemoryAgentWorkflow",
++    description = """
++An assistant with long-term memory: its Code Mode scripts keep /memory as an OKF knowledge
++bundle in a directory of the worker's disk, following a memory skill under /skills. Start two
++sessions with the same memory_dir and the second one remembers what you told the first; open
++the Graph in the VFS File Mounts pane to see how the memories link up.""",
++    key = "code-mode-memory",
++    label = "Code Mode Memory",
++    task_queue = "code-mode-memory",
++    deps = [":workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/code_mode_memory:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "CodeModeMemoryAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":CodeModeMemoryAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ py_library(
+     name = "local_disk",
+     srcs = ["local_disk.py"],
+-    # SkillsDisk serves the skills folder.
+-    data = glob(["skills/**"]),
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "@pypi//pydantic",
+@@ -19,7 +43,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":local_disk",
+         ":workflow",
+@@ -35,7 +59,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":local_disk",
+         "//python/temporal_agent_kit:agent",
+@@ -47,30 +71,4 @@
+         "@pypi//pydantic",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "CodeModeMemoryAgent",
+-    agent = "examples.code_mode_memory.workflow:CodeModeMemoryAgentWorkflow",
+-    description = """
+-An assistant with long-term memory: its Code Mode scripts keep /memory as an OKF knowledge
+-bundle in a directory of the worker's disk, following a memory skill under /skills. Start two
+-sessions with the same memory_dir and the second one remembers what you told the first; open
+-the Graph in the VFS File Mounts pane to see how the memories link up.""",
+-    key = "code-mode-memory",
+-    label = "Code Mode Memory",
+-    task_queue = "code-mode-memory",
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/code_mode_memory:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "CodeModeMemoryAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":CodeModeMemoryAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+ )
+--- a/python/examples/monty/BUILD.bazel
++++ b/python/examples/monty/BUILD.bazel
+@@ -2,11 +2,55 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "MontyChatAgent",
++    agent = "examples.monty.conversational_workflow:MontyChatAgentWorkflow",
++    description = """
++A conversational travel-booking assistant. Chat in plain text; an LLM converses to
++gather your trip details, then WRITES its own pydantic-monty Python script and runs
++it via a tool to orchestrate durable flight/hotel search + booking activities,
++replying with the results.""",
++    key = "monty-chat",
++    label = "Monty (Conversational)",
++    task_queue = "monty-dynamic-agent",
++    deps = [":conversational_workflow"],
++)
++
++agent_kit_agent(
++    name = "MontyChatSubagentAgent",
++    agent = "examples.monty.conversational_subagent_workflow:MontyChatSubagentWorkflow",
++    description = """
++Same conversational travel-booking experience as Monty (Conversational), but instead
++of running its Python scripts inline it drives the barebones Monty (Dynamic) agent as
++a SUBAGENT — starting a script-runner instance and sending it each script over the
++harness subagent toolset. The first end-to-end demo of agents-as-subagents.""",
++    key = "monty-chat-subagent",
++    label = "Monty (Conversational, Subagent)",
++    task_queue = "monty-dynamic-agent",
++    deps = [":conversational_subagent_workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/monty:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "MontyChatAgent.schema.json",
++        "MontyChatSubagentAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [
++        ":MontyChatAgent",
++        ":MontyChatSubagentAgent",
++    ],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ py_library(
+     name = "activities",
+     srcs = ["activities.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":travel_models",
+         "//python/temporal_agent_kit:agent",
+@@ -15,10 +59,18 @@
+ )
+ 
+ py_library(
++    name = "ask_user",
++    srcs = ["ask_user.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = ["//python/temporal_agent_kit:agent"],
++)
++
++py_library(
+     name = "conversational_subagent_workflow",
+     srcs = ["conversational_subagent_workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":ask_user",
+         ":conversational_workflow",
+@@ -37,7 +89,7 @@
+     name = "conversational_workflow",
+     srcs = ["conversational_workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activities",
+         ":ask_user",
+@@ -56,7 +108,7 @@
+     name = "models",
+     srcs = ["models.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -64,7 +116,7 @@
+     name = "travel_models",
+     srcs = ["travel_models.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -72,7 +124,7 @@
+     name = "trip_board",
+     srcs = ["trip_board.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit/state:__init__",
+@@ -85,7 +137,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activities",
+         ":conversational_subagent_workflow",
+@@ -103,7 +155,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activities",
+         ":models",
+@@ -113,56 +165,4 @@
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "MontyChatAgent",
+-    agent = "examples.monty.conversational_workflow:MontyChatAgentWorkflow",
+-    description = """
+-A conversational travel-booking assistant. Chat in plain text; an LLM converses to
+-gather your trip details, then WRITES its own pydantic-monty Python script and runs
+-it via a tool to orchestrate durable flight/hotel search + booking activities,
+-replying with the results.""",
+-    key = "monty-chat",
+-    label = "Monty (Conversational)",
+-    task_queue = "monty-dynamic-agent",
+-    deps = [":conversational_workflow"],
+-)
+-
+-agent_kit_agent(
+-    name = "MontyChatSubagentAgent",
+-    agent = "examples.monty.conversational_subagent_workflow:MontyChatSubagentWorkflow",
+-    description = """
+-Same conversational travel-booking experience as Monty (Conversational), but instead
+-of running its Python scripts inline it drives the barebones Monty (Dynamic) agent as
+-a SUBAGENT — starting a script-runner instance and sending it each script over the
+-harness subagent toolset. The first end-to-end demo of agents-as-subagents.""",
+-    key = "monty-chat-subagent",
+-    label = "Monty (Conversational, Subagent)",
+-    task_queue = "monty-dynamic-agent",
+-    deps = [":conversational_subagent_workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/monty:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "MontyChatAgent.schema.json",
+-        "MontyChatSubagentAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [
+-        ":MontyChatAgent",
+-        ":MontyChatSubagentAgent",
+-    ],
+-    visibility = ["//python/tests/web:__pkg__"],
+-)
+-
+-py_library(
+-    name = "ask_user",
+-    srcs = ["ask_user.py"],
+-    imports = ["../.."],
+-    visibility = ["//python:__subpackages__"],
+-    deps = ["//python/temporal_agent_kit:agent"],
+ )
+--- a/python/examples/openai_hello/BUILD.bazel
++++ b/python/examples/openai_hello/BUILD.bazel
+@@ -2,11 +2,37 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "OpenAIHelloAgent",
++    agent = "examples.openai_hello.workflow:OpenAIHelloAgentWorkflow",
++    description = """
++A hello-world OpenAI Agents SDK agent. Chat in plain text; it replies in prose and can
++call one tool (get_weather) for a city's weather. Exists to show the harness streaming
++path for the OpenAI integration end to end — model call → streaming activity → live turn
++stream (reply_delta / tool_requested / tool_start / tool_end / model_interaction_*).""",
++    key = "openai-hello",
++    label = "OpenAI Hello",
++    task_queue = "openai-hello",
++    deps = [":workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/openai_hello:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "OpenAIHelloAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":OpenAIHelloAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ agent_kit_module_binary(
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":workflow",
+         "//python/temporal_agent_kit:plugin",
+@@ -20,7 +46,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
+@@ -29,30 +55,4 @@
+         "@pypi//openai_agents",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "OpenAIHelloAgent",
+-    agent = "examples.openai_hello.workflow:OpenAIHelloAgentWorkflow",
+-    description = """
+-A hello-world OpenAI Agents SDK agent. Chat in plain text; it replies in prose and can
+-call one tool (get_weather) for a city's weather. Exists to show the harness streaming
+-path for the OpenAI integration end to end — model call → streaming activity → live turn
+-stream (reply_delta / tool_requested / tool_start / tool_end / model_interaction_*).""",
+-    key = "openai-hello",
+-    label = "OpenAI Hello",
+-    task_queue = "openai-hello",
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/openai_hello:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "OpenAIHelloAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":OpenAIHelloAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+ )
+--- a/python/examples/pydantic_ai_hello/BUILD.bazel
++++ b/python/examples/pydantic_ai_hello/BUILD.bazel
+@@ -2,36 +2,7 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
+-agent_kit_module_binary(
+-    name = "worker",
+-    srcs = ["worker.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":workflow",
+-        "//python/temporal_agent_kit:plugin",
+-        "//python/temporal_agent_kit/utils:task_queue",
+-        "@pypi//pydantic_ai_slim",
+-        "@pypi//temporalio",
+-    ],
+-)
+-
+ # DEFAULT_MODEL names an OpenAI model, which Pydantic AI imports `openai` for (the `# keep` dep).
+-py_library(
+-    name = "workflow",
+-    srcs = ["workflow.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
+-        "@pypi//openai",  # keep
+-        "@pypi//pydantic_ai_slim",
+-        "@pypi//temporalio",
+-    ],
+-)
+ 
+ agent_kit_agent(
+     name = "PydanticAIHelloAgent",
+@@ -60,4 +31,33 @@
+     ],
+     agents = [":PydanticAIHelloAgent"],
+     visibility = ["//python/tests/web:__pkg__"],
++)
++
++agent_kit_module_binary(
++    name = "worker",
++    srcs = ["worker.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":workflow",
++        "//python/temporal_agent_kit:plugin",
++        "//python/temporal_agent_kit/utils:task_queue",
++        "@pypi//pydantic_ai_slim",
++        "@pypi//temporalio",
++    ],
++)
++
++py_library(
++    name = "workflow",
++    srcs = ["workflow.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
++        "@pypi//pydantic_ai_slim",
++        "@pypi//temporalio",
++    ],
+ )
+--- a/python/examples/react_agent/BUILD.bazel
++++ b/python/examples/react_agent/BUILD.bazel
+@@ -2,11 +2,40 @@
+ load("//bazel:agents.bzl", "agent_kit_agent", "agent_kit_agent_registry")
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
++agent_kit_agent(
++    name = "ReactAgent",
++    agent = "examples.react_agent.workflow:ReactAgentWorkflow",
++    description = """
++A ReAct-style agent on the OpenAI Agents SDK: it reasons, then acts by chaining real tools,
++looping on each result until it can answer. Chat in plain text and it finds the weather for a
++named city (coordinates -> weather) or your current location (IP -> location -> weather), and
++pulls Formula 1 data over an MCP server — chaining tools as needed and replying in prose. Shows
++the harness OpenAI streaming path with a multi-tool agentic loop end to end — model call →
++streaming activity → live turn stream (reply_delta / tool_requested / tool_start / tool_end /
++model_interaction_*).""",
++    key = "react-agent",
++    label = "ReAct Agent",
++    task_queue = "react-agent",
++    deps = [":workflow"],
++)
++
++# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
++# `bazel run //python/examples/react_agent:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "ReactAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":ReactAgent"],
++    visibility = ["//python/tests/web:__pkg__"],
++)
++
+ agent_kit_module_binary(
+     name = "client",
+     srcs = ["client.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//httpx"],
+ )
+ 
+@@ -14,7 +43,7 @@
+     name = "human_tools",
+     srcs = ["human_tools.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["//python/temporal_agent_kit:agent"],
+ )
+ 
+@@ -22,7 +51,7 @@
+     name = "tool_activities",
+     srcs = ["tool_activities.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "@pypi//httpx",
+@@ -34,7 +63,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":human_tools",
+         ":tool_activities",
+@@ -51,7 +80,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":human_tools",
+         ":tool_activities",
+@@ -62,33 +91,4 @@
+         "@pypi//openai_agents",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-agent_kit_agent(
+-    name = "ReactAgent",
+-    agent = "examples.react_agent.workflow:ReactAgentWorkflow",
+-    description = """
+-A ReAct-style agent on the OpenAI Agents SDK: it reasons, then acts by chaining real tools,
+-looping on each result until it can answer. Chat in plain text and it finds the weather for a
+-named city (coordinates -> weather) or your current location (IP -> location -> weather), and
+-pulls Formula 1 data over an MCP server — chaining tools as needed and replying in prose. Shows
+-the harness OpenAI streaming path with a multi-tool agentic loop end to end — model call →
+-streaming activity → live turn stream (reply_delta / tool_requested / tool_start / tool_end /
+-model_interaction_*).""",
+-    key = "react-agent",
+-    label = "ReAct Agent",
+-    task_queue = "react-agent",
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and its agents' schema documents. `bazel test` fails when one is out of date;
+-# `bazel run //python/examples/react_agent:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "ReactAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":ReactAgent"],
+-    visibility = ["//python/tests/web:__pkg__"],
+ )
+--- a/python/examples/strands_hello/BUILD.bazel
++++ b/python/examples/strands_hello/BUILD.bazel
+@@ -3,36 +3,7 @@
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
+ # Strands' OpenAIModel imports `openai`, which the worker never imports by name (the `# keep` dep).
+-agent_kit_module_binary(
+-    name = "worker",
+-    srcs = ["worker.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":workflow",
+-        "//python/temporal_agent_kit:plugin",
+-        "//python/temporal_agent_kit/ai_sdks/strands_agents:__init__",
+-        "//python/temporal_agent_kit/utils:task_queue",
+-        "@pypi//openai",  # keep
+-        "@pypi//strands_agents",
+-        "@pypi//temporalio",
+-    ],
+-)
+ 
+-py_library(
+-    name = "workflow",
+-    srcs = ["workflow.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/ai_sdks/strands_agents:__init__",
+-        "@pypi//temporalio",
+-    ],
+-)
+-
+ agent_kit_agent(
+     name = "StrandsHelloAgent",
+     agent = "examples.strands_hello.workflow:StrandsHelloAgentWorkflow",
+@@ -58,4 +29,33 @@
+     ],
+     agents = [":StrandsHelloAgent"],
+     visibility = ["//python/tests/web:__pkg__"],
++)
++
++agent_kit_module_binary(
++    name = "worker",
++    srcs = ["worker.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":workflow",
++        "//python/temporal_agent_kit:plugin",
++        "//python/temporal_agent_kit/ai_sdks/strands_agents:__init__",
++        "//python/temporal_agent_kit/utils:task_queue",
++        "@pypi//strands_agents",
++        "@pypi//temporalio",
++    ],
++)
++
++py_library(
++    name = "workflow",
++    srcs = ["workflow.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "//python/temporal_agent_kit/ai_sdks/strands_agents:__init__",
++        "@pypi//temporalio",
++    ],
+ )
+--- a/python/examples/tictactoe/BUILD.bazel
++++ b/python/examples/tictactoe/BUILD.bazel
+@@ -3,11 +3,55 @@
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ load("//bazel:codegen.bzl", "agent_kit_client_sdk")
+ 
++agent_kit_agent(
++    name = "TicTacToeAgent",
++    agent = "examples.tictactoe.workflow:TicTacToeAgentWorkflow",
++    description = """
++Play tic-tac-toe against an agent with NO LLM in the loop. Each of its turns is one
++TypeSafe System One call (jev) answering three typed questions over the board — a Choice
++over the empty cells, a Noul on whether you threaten to win, a Score on the outlook — and
++it acts on the Choice through a workflow tool that mutates the observable board state.
++Send `new_game` to start, then `play` with a cell number 1-9.""",
++    key = "tictactoe",
++    label = "Tic-Tac-Toe (TypeSafe)",
++    task_queue = "tictactoe-agent",
++    visibility = ["//typescript/packages/codegen/test/golden:__pkg__"],
++    deps = [":workflow"],
++)
++
++# agents.toml and TicTacToeAgent.schema.json. `bazel test` fails when either is out of date;
++# `bazel run //python/examples/tictactoe:agents_update` rewrites them.
++agent_kit_agent_registry(
++    name = "agents",
++    srcs = [
++        "TicTacToeAgent.schema.json",
++        "agents.toml",
++    ],
++    agents = [":TicTacToeAgent"],
++    visibility = [
++        "//python/tests:__pkg__",
++        "//python/tests/web:__pkg__",
++        "//typescript/packages/codegen/test:__pkg__",
++    ],
++)
++
++# The agent's typed TypeScript client, client_sdk/TicTacToeAgent.ts:
++# `bazel run //python/examples/tictactoe:client_sdk_update` rewrites it.
++agent_kit_client_sdk(
++    name = "client_sdk",
++    srcs = ["client_sdk/TicTacToeAgent.ts"],
++    agents = [":TicTacToeAgent"],
++    visibility = [
++        ":__subpackages__",
++        "//typescript:__subpackages__",
++    ],
++)
++
+ py_library(
+     name = "activities",
+     srcs = ["activities.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":models",
+         "//python/temporal_agent_kit:agent",
+@@ -20,7 +64,7 @@
+     name = "board",
+     srcs = ["board.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit/state:__init__",
+@@ -32,7 +76,7 @@
+     name = "models",
+     srcs = ["models.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -40,7 +84,7 @@
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activities",
+         ":workflow",
+@@ -54,7 +98,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activities",
+         ":board",
+@@ -63,49 +107,5 @@
+         "//python/temporal_agent_kit:agent_workflow",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "@pypi//temporalio",
+-    ],
+-)
+-
+-agent_kit_agent(
+-    name = "TicTacToeAgent",
+-    agent = "examples.tictactoe.workflow:TicTacToeAgentWorkflow",
+-    description = """
+-Play tic-tac-toe against an agent with NO LLM in the loop. Each of its turns is one
+-TypeSafe System One call (jev) answering three typed questions over the board — a Choice
+-over the empty cells, a Noul on whether you threaten to win, a Score on the outlook — and
+-it acts on the Choice through a workflow tool that mutates the observable board state.
+-Send `new_game` to start, then `play` with a cell number 1-9.""",
+-    key = "tictactoe",
+-    label = "Tic-Tac-Toe (TypeSafe)",
+-    task_queue = "tictactoe-agent",
+-    visibility = ["//typescript/packages/codegen/test/golden:__pkg__"],
+-    deps = [":workflow"],
+-)
+-
+-# agents.toml and TicTacToeAgent.schema.json. `bazel test` fails when either is out of date;
+-# `bazel run //python/examples/tictactoe:agents_update` rewrites them.
+-agent_kit_agent_registry(
+-    name = "agents",
+-    srcs = [
+-        "TicTacToeAgent.schema.json",
+-        "agents.toml",
+-    ],
+-    agents = [":TicTacToeAgent"],
+-    visibility = [
+-        "//python/tests:__pkg__",
+-        "//python/tests/web:__pkg__",
+-        "//typescript/packages/codegen/test:__pkg__",
+-    ],
+-)
+-
+-# The agent's typed TypeScript client, client_sdk/TicTacToeAgent.ts:
+-# `bazel run //python/examples/tictactoe:client_sdk_update` rewrites it.
+-agent_kit_client_sdk(
+-    name = "client_sdk",
+-    srcs = ["client_sdk/TicTacToeAgent.ts"],
+-    agents = [":TicTacToeAgent"],
+-    visibility = [
+-        ":__subpackages__",
+-        "//typescript:__subpackages__",
+     ],
+ )
+--- a/python/examples/typesafe_hello/BUILD.bazel
++++ b/python/examples/typesafe_hello/BUILD.bazel
+@@ -5,14 +5,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ agent_kit_module_binary(
+     name = "worker",
+     srcs = ["worker.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":workflow",
+         "//python/temporal_agent_kit:plugin",
+@@ -27,7 +27,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
+--- a/python/temporal_agent_kit/BUILD.bazel
++++ b/python/temporal_agent_kit/BUILD.bazel
+@@ -1,31 +1,6 @@
+ load("@aspect_rules_py//py:defs.bzl", "py_library")
+ load("//bazel:committed_files.bzl", "committed_files")
+ 
+-py_library(
+-    name = "__init__",
+-    srcs = ["__init__.py"],
+-    imports = [".."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":agent",
+-        ":agent_workflow",
+-    ],
+-)
+-
+-py_library(
+-    name = "plugin",
+-    srcs = ["plugin.py"],
+-    imports = [".."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":subagent_activities",
+-        "//python/temporal_agent_kit/code_mode:__init__",
+-        "//python/temporal_agent_kit/code_mode:activity_fs",
+-        "//python/temporal_agent_kit/utils:large_payload",
+-        "@pypi//temporalio",
+-    ],
+-)
+-
+ # The published package: its entry points, the modules nothing else in the package imports.
+ # Everything they reach under temporal_agent_kit/, with the console their data brings, is what
+ # the wheel and sdist ship (//python:dists). scripts/check-python-package-entry-points.sh fails
+@@ -63,14 +38,6 @@
+     visibility = ["//visibility:public"],
+ )
+ 
+-py_library(
+-    name = "development",
+-    srcs = ["development.py"],
+-    data = [":development_resources"],  # keep
+-    imports = [".."],
+-    visibility = ["//python:__subpackages__"],
+-)
+-
+ committed_files(
+     name = "shared_skill_files",
+     srcs = [
+@@ -88,10 +55,21 @@
+ )
+ 
+ py_library(
++    name = "__init__",
++    srcs = ["__init__.py"],
++    imports = [".."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":agent",
++        ":agent_workflow",
++    ],
++)
++
++py_library(
+     name = "agent",
+     srcs = ["agent.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_workflow",
+         ":subagent_toolset",
+@@ -105,7 +83,7 @@
+     name = "agent_client",
+     srcs = ["agent_client.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/stream_merge:__init__",
+@@ -119,7 +97,7 @@
+     name = "agent_schema",
+     srcs = ["agent_schema.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_workflow",
+         "//python/temporal_agent_kit/agent_protocol:events",
+@@ -134,7 +112,7 @@
+     name = "agent_workflow",
+     srcs = ["agent_workflow.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":steering",
+         ":stream_context",
+@@ -149,17 +127,38 @@
+ )
+ 
+ py_library(
++    name = "development",
++    srcs = ["development.py"],
++    imports = [".."],
++    visibility = ["//python:__subpackages__"],
++)
++
++py_library(
++    name = "plugin",
++    srcs = ["plugin.py"],
++    imports = [".."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":subagent_activities",
++        "//python/temporal_agent_kit/code_mode:__init__",
++        "//python/temporal_agent_kit/code_mode:activity_fs",
++        "//python/temporal_agent_kit/utils:large_payload",
++        "@pypi//temporalio",
++    ],
++)
++
++py_library(
+     name = "steering",
+     srcs = ["steering.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "stream_context",
+     srcs = ["stream_context.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -167,7 +166,7 @@
+     name = "subagent_activities",
+     srcs = ["subagent_activities.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_client",
+         ":agent_workflow",
+@@ -181,7 +180,7 @@
+     name = "subagent_toolset",
+     srcs = ["subagent_toolset.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_workflow",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+--- a/python/temporal_agent_kit/agent_protocol/BUILD.bazel
++++ b/python/temporal_agent_kit/agent_protocol/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_interface",
+         ":events",
+@@ -16,7 +16,7 @@
+     name = "agent_interface",
+     srcs = ["agent_interface.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -24,7 +24,7 @@
+     name = "events",
+     srcs = ["events.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_interface",
+         "@pypi//pydantic",
+@@ -35,7 +35,7 @@
+     name = "subagent_interface",
+     srcs = ["subagent_interface.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:stream_context",
+         "@pypi//pydantic",
+--- a/python/temporal_agent_kit/ai_sdks/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/BUILD.bazel
+@@ -4,14 +4,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "pydantic_ai",
+     srcs = ["pydantic_ai.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent_workflow",
+         "//python/temporal_agent_kit:stream_context",
+@@ -26,7 +26,7 @@
+     name = "typesafe",
+     srcs = ["typesafe.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent_workflow",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+--- a/python/temporal_agent_kit/ai_sdks/google_genai_plugin/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/google_genai_plugin/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_google_genai_plugin",
+         ":_interactions_conversation",
+@@ -17,7 +17,7 @@
+     name = "_errors",
+     srcs = ["_errors.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//google_genai",
+         "@pypi//temporalio",
+@@ -28,7 +28,7 @@
+     name = "_gemini_activity",
+     srcs = ["_gemini_activity.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_errors",
+         ":_interactions_activity",
+@@ -45,7 +45,7 @@
+     name = "_google_genai_plugin",
+     srcs = ["_google_genai_plugin.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_gemini_activity",
+         "@pypi//google_auth",
+@@ -58,7 +58,7 @@
+     name = "_interactions_activity",
+     srcs = ["_interactions_activity.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_errors",
+         ":_interactions_models",
+@@ -74,7 +74,7 @@
+     name = "_interactions_conversation",
+     srcs = ["_interactions_conversation.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//google_genai",
+         "@pypi//pydantic",
+@@ -86,7 +86,7 @@
+     name = "_interactions_models",
+     srcs = ["_interactions_models.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -94,7 +94,7 @@
+     name = "_interactions_workflow",
+     srcs = ["_interactions_workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//google_genai"],
+ )
+ 
+@@ -102,7 +102,7 @@
+     name = "_models",
+     srcs = ["_models.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:stream_context",
+         "@pypi//google_genai",
+@@ -114,7 +114,7 @@
+     name = "_temporal_api_client",
+     srcs = ["_temporal_api_client.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_models",
+         "//python/temporal_agent_kit:agent_workflow",
+@@ -127,7 +127,7 @@
+     name = "_temporal_async_client",
+     srcs = ["_temporal_async_client.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_temporal_api_client",
+         ":_temporal_file_search_stores",
+@@ -142,7 +142,7 @@
+     name = "_temporal_file_search_stores",
+     srcs = ["_temporal_file_search_stores.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_models",
+         ":_temporal_api_client",
+@@ -155,7 +155,7 @@
+     name = "_temporal_files",
+     srcs = ["_temporal_files.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_models",
+         ":_temporal_api_client",
+@@ -169,7 +169,7 @@
+     name = "_temporal_interactions",
+     srcs = ["_temporal_interactions.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_interactions_models",
+         ":_temporal_api_client",
+@@ -182,7 +182,7 @@
+     name = "workflow",
+     srcs = ["workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_temporal_api_client",
+         ":_temporal_async_client",
+--- a/python/temporal_agent_kit/ai_sdks/integration_helpers/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/integration_helpers/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":_stream_observer"],
+ )
+ 
+@@ -12,6 +12,6 @@
+     name = "_stream_observer",
+     srcs = ["_stream_observer.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//temporalio"],
+ )
+--- a/python/temporal_agent_kit/ai_sdks/jev/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/jev/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":evaluator"],
+ )
+ 
+@@ -12,7 +12,7 @@
+     name = "evaluator",
+     srcs = ["evaluator.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent_workflow",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+--- a/python/temporal_agent_kit/ai_sdks/openai_agents/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/openai_agents/BUILD.bazel
+@@ -24,7 +24,7 @@
+         "workflow.py",
+     ],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//bazel/excluded:temporal_nexus_mcp",
+         "//python/temporal_agent_kit:agent_workflow",
+--- a/python/temporal_agent_kit/ai_sdks/openai_agents/sandbox/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/openai_agents/sandbox/BUILD.bazel
+@@ -10,7 +10,7 @@
+         "_temporal_sandbox_session.py",
+     ],
+     imports = ["../../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//openai_agents",
+         "@pypi//pydantic",
+--- a/python/temporal_agent_kit/ai_sdks/strands_agents/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/strands_agents/BUILD.bazel
+@@ -44,6 +44,25 @@
+ )
+ 
+ py_library(
++    name = "_kit",
++    srcs = ["_kit.py"],
++    imports = ["../../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":_temporal_agent",
++        ":_temporal_mcp_client",
++        ":_temporal_sandbox",
++        "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit:stream_context",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "//python/temporal_agent_kit/ai_sdks/integration_helpers:__init__",
++        "@pypi//pydantic",
++        "@pypi//strands_agents",
++        "@pypi//temporalio",
++    ],
++)
++
++py_library(
+     name = "_model_activity",
+     srcs = ["_model_activity.py"],
+     imports = ["../../.."],
+@@ -196,25 +215,6 @@
+     visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_temporal_activity_tool",
+-        "@pypi//strands_agents",
+-        "@pypi//temporalio",
+-    ],
+-)
+-
+-py_library(
+-    name = "_kit",
+-    srcs = ["_kit.py"],
+-    imports = ["../../.."],
+-    visibility = ["//python:__subpackages__"],
+-    deps = [
+-        ":_temporal_agent",
+-        ":_temporal_mcp_client",
+-        ":_temporal_sandbox",
+-        "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit:stream_context",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/ai_sdks/integration_helpers:__init__",
+-        "@pypi//pydantic",
+         "@pypi//strands_agents",
+         "@pypi//temporalio",
+     ],
+--- a/python/temporal_agent_kit/code_mode/BUILD.bazel
++++ b/python/temporal_agent_kit/code_mode/BUILD.bazel
+@@ -12,7 +12,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activity_fs",
+         ":mount_decl",
+@@ -25,10 +25,17 @@
+ )
+ 
+ py_library(
++    name = "_texts",
++    srcs = ["_texts.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++)
++
++py_library(
+     name = "activity_fs",
+     srcs = ["activity_fs.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":okf",
+         ":vfs",
+@@ -41,7 +48,7 @@
+     name = "driver",
+     srcs = ["driver.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":monty_stepper",
+         ":stubs",
+@@ -56,7 +63,7 @@
+     name = "monty_stepper",
+     srcs = ["monty_stepper.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":stubs",
+         ":vfs",
+@@ -68,7 +75,7 @@
+     name = "mount_decl",
+     srcs = ["mount_decl.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activity_fs",
+         ":okf",
+@@ -84,7 +91,7 @@
+     name = "okf",
+     srcs = ["okf.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":vfs",
+         "@pypi//pydantic",
+@@ -97,7 +104,7 @@
+     name = "okf_tool",
+     srcs = ["okf_tool.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":activity_fs",
+         ":okf",
+@@ -113,7 +120,7 @@
+     name = "stubs",
+     srcs = ["stubs.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//pydantic"],
+ )
+ 
+@@ -121,7 +128,7 @@
+     name = "tool",
+     srcs = ["tool.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_texts",
+         ":driver",
+@@ -137,18 +144,11 @@
+     name = "vfs",
+     srcs = ["vfs.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent_workflow",
+         "//python/temporal_agent_kit/state:__init__",
+         "@pypi//pydantic",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-py_library(
+-    name = "_texts",
+-    srcs = ["_texts.py"],
+-    imports = ["../.."],
+-    visibility = ["//python:__subpackages__"],
+ )
+--- a/python/temporal_agent_kit/nexus_agent_adapter/BUILD.bazel
++++ b/python/temporal_agent_kit/nexus_agent_adapter/BUILD.bazel
+@@ -2,6 +2,13 @@
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ 
+ py_library(
++    name = "__init__",
++    srcs = ["__init__.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++)
++
++py_library(
+     name = "handler",
+     srcs = ["handler.py"],
+     imports = ["../.."],
+@@ -26,11 +33,4 @@
+         "//python/temporal_agent_kit/web:client",
+         "@pypi//temporalio",
+     ],
+-)
+-
+-py_library(
+-    name = "__init__",
+-    srcs = ["__init__.py"],
+-    imports = ["../.."],
+-    visibility = ["//python:__subpackages__"],
+ )
+--- a/python/temporal_agent_kit/nexus_agent_adapter/generated/BUILD.bazel
++++ b/python/temporal_agent_kit/nexus_agent_adapter/generated/BUILD.bazel
+@@ -7,11 +7,6 @@
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+     visibility = ["//python:__subpackages__"],
+-    deps = [
+-        ":_definitions",  # keep
+-        ":models",  # keep
+-        ":services",  # keep
+-    ],
+ )
+ 
+ py_library(
+@@ -28,7 +23,6 @@
+     imports = ["../../.."],
+     visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":_definitions",  # keep
+         "@pypi//temporalio",
+         "@pypi//typing_extensions",
+     ],
+@@ -39,8 +33,5 @@
+     srcs = ["services.py"],
+     imports = ["../../.."],
+     visibility = ["//python:__subpackages__"],
+-    deps = [
+-        ":models",  # keep
+-        "@pypi//nexus_rpc",
+-    ],
++    deps = ["@pypi//nexus_rpc"],
+ )
+--- a/python/temporal_agent_kit/state/BUILD.bazel
++++ b/python/temporal_agent_kit/state/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":decl",
+@@ -19,7 +19,7 @@
+     name = "base",
+     srcs = ["base.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":containers",
+         ":errors",
+@@ -31,7 +31,7 @@
+     name = "containers",
+     srcs = ["containers.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":errors",
+         ":session",
+@@ -43,7 +43,7 @@
+     name = "decl",
+     srcs = ["decl.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":ref",
+@@ -54,7 +54,7 @@
+     name = "drafts",
+     srcs = ["drafts.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":containers",
+@@ -68,21 +68,21 @@
+     name = "errors",
+     srcs = ["errors.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "events",
+     srcs = ["events.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "ref",
+     srcs = ["ref.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":base",
+         ":drafts",
+@@ -97,6 +97,6 @@
+     name = "session",
+     srcs = ["session.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":errors"],
+ )
+--- a/python/temporal_agent_kit/stream_merge/BUILD.bazel
++++ b/python/temporal_agent_kit/stream_merge/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":gates",
+         ":merge",
+@@ -15,7 +15,7 @@
+     name = "cursor",
+     srcs = ["cursor.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "@pypi//temporalio",
+@@ -26,7 +26,7 @@
+     name = "gates",
+     srcs = ["gates.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["//python/temporal_agent_kit/agent_protocol:__init__"],
+ )
+ 
+@@ -34,7 +34,7 @@
+     name = "merge",
+     srcs = ["merge.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":cursor",
+         ":gates",
+--- a/python/temporal_agent_kit/ui/BUILD.bazel
++++ b/python/temporal_agent_kit/ui/BUILD.bazel
+@@ -2,17 +2,17 @@
+ load("@bazel_lib//lib:copy_directory.bzl", "copy_directory")
+ 
+ # The packaged browser UI: packaged_ui_dist() finds dist/ beside __init__.py, here and in the wheel.
+-py_library(
+-    name = "__init__",
+-    srcs = ["__init__.py"],
+-    data = [":dist"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-)
+ 
+ # The console's build (//typescript/apps/ui:dist) as this package's dist/.
+ copy_directory(
+     name = "dist",
+     src = "//typescript/apps/ui:dist",
+     out = "dist",
++)
++
++py_library(
++    name = "__init__",
++    srcs = ["__init__.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
+ )
+--- a/python/temporal_agent_kit/utils/BUILD.bazel
++++ b/python/temporal_agent_kit/utils/BUILD.bazel
+@@ -4,14 +4,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "large_payload",
+     srcs = ["large_payload.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "@pypi//aioboto3",
+         "@pypi//temporalio",
+@@ -22,5 +22,5 @@
+     name = "task_queue",
+     srcs = ["task_queue.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+--- a/python/temporal_agent_kit/web/BUILD.bazel
++++ b/python/temporal_agent_kit/web/BUILD.bazel
+@@ -5,7 +5,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":app",
+         ":registry",
+@@ -14,10 +14,21 @@
+ )
+ 
+ py_library(
++    name = "agent_commands",
++    srcs = ["agent_commands.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":registry",
++        "@pypi//pydantic",
++    ],
++)
++
++py_library(
+     name = "agent_starts",
+     srcs = ["agent_starts.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [":registry_store"],
+ )
+ 
+@@ -25,7 +36,7 @@
+     name = "app",
+     srcs = ["app.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_starts",
+         ":file_view",
+@@ -52,7 +63,7 @@
+     name = "cli",
+     srcs = ["cli.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":agent_commands",
+         ":client",
+@@ -69,7 +80,7 @@
+     name = "client",
+     srcs = ["client.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:plugin",
+         "@pypi//temporalio",
+@@ -77,109 +88,68 @@
+ )
+ 
+ py_library(
+-    name = "file_view",
+-    srcs = ["file_view.py"],
++    name = "doctor",
++    srcs = ["doctor.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+-        "//python/temporal_agent_kit/code_mode:activity_fs",
+-        "//python/temporal_agent_kit/code_mode:okf",
+-        "//python/temporal_agent_kit/code_mode:vfs",
+-        "@pypi//pydantic",
++        ":registry",
++        ":task_queue_status",
++        "//python/temporal_agent_kit:development",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+ py_library(
+-    name = "registry",
+-    srcs = ["registry.py"],
++    name = "file_view",
++    srcs = ["file_view.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":registry_changes",
+-        ":registry_store",
+-        "//python/temporal_agent_kit:agent_schema",
+-        "//python/temporal_agent_kit/utils:task_queue",
++        "//python/temporal_agent_kit/code_mode:activity_fs",
++        "//python/temporal_agent_kit/code_mode:okf",
++        "//python/temporal_agent_kit/code_mode:vfs",
+         "@pypi//pydantic",
+-    ],
+-)
+-
+-py_library(
+-    name = "serve",
+-    srcs = ["serve.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":__init__",
+-        ":client",
+-        ":nexus_registry_store",
+-        ":registry",
+-        ":registry_workflow",
+-        "//python/temporal_agent_kit/ui:__init__",
+-        "@pypi//fastapi",
+-        "@pypi//uvicorn",
+-    ],
+-)
+-
+-py_library(
+-    name = "sessions",
+-    srcs = ["sessions.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":registry",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+ py_library(
+-    name = "task_queue_status",
+-    srcs = ["task_queue_status.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = ["@pypi//temporalio"],
+-)
+-
+-py_library(
+-    name = "temporal_ui",
+-    srcs = ["temporal_ui.py"],
+-    imports = ["../.."],
+-    visibility = ["//python:__subpackages__"],
+-)
+-
+-py_library(
+-    name = "doctor",
+-    srcs = ["doctor.py"],
++    name = "memory_registry_store",
++    srcs = ["memory_registry_store.py"],
+     imports = ["../.."],
+     visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":registry",
+-        ":task_queue_status",
+-        "//python/temporal_agent_kit:development",
++        ":registry_store",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+ py_library(
+-    name = "agent_commands",
+-    srcs = ["agent_commands.py"],
++    name = "nexus_registry_store",
++    srcs = ["nexus_registry_store.py"],
+     imports = ["../.."],
+     visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":registry",
++        ":registry_store",
++        "//python/temporal_agent_kit:agent_schema",
++        "@pypi//nexus_rpc",
+         "@pypi//pydantic",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ py_library(
+-    name = "memory_registry_store",
+-    srcs = ["memory_registry_store.py"],
++    name = "registry",
++    srcs = ["registry.py"],
+     imports = ["../.."],
+     visibility = ["//python:__subpackages__"],
+     deps = [
++        ":registry_changes",
+         ":registry_store",
+-        "@pypi//temporalio",
++        "//python/temporal_agent_kit:agent_schema",
++        "//python/temporal_agent_kit/utils:task_queue",
++        "@pypi//pydantic",
+     ],
+ )
+ 
+@@ -216,15 +186,45 @@
+ )
+ 
+ py_library(
+-    name = "nexus_registry_store",
+-    srcs = ["nexus_registry_store.py"],
++    name = "serve",
++    srcs = ["serve.py"],
+     imports = ["../.."],
+     visibility = ["//python:__subpackages__"],
+     deps = [
+-        ":registry_store",
+-        "//python/temporal_agent_kit:agent_schema",
+-        "@pypi//nexus_rpc",
+-        "@pypi//pydantic",
++        ":__init__",
++        ":client",
++        ":nexus_registry_store",
++        ":registry",
++        ":registry_workflow",
++        "//python/temporal_agent_kit/ui:__init__",
++        "@pypi//fastapi",
++        "@pypi//uvicorn",
++    ],
++)
++
++py_library(
++    name = "sessions",
++    srcs = ["sessions.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = [
++        ":registry",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "@pypi//temporalio",
+     ],
++)
++
++py_library(
++    name = "task_queue_status",
++    srcs = ["task_queue_status.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
++    deps = ["@pypi//temporalio"],
++)
++
++py_library(
++    name = "temporal_ui",
++    srcs = ["temporal_ui.py"],
++    imports = ["../.."],
++    visibility = ["//python:__subpackages__"],
+ )
+--- a/python/tests/BUILD.bazel
++++ b/python/tests/BUILD.bazel
+@@ -1,54 +1,25 @@
+ load("@aspect_rules_py//py:defs.bzl", "py_library")
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
++# Imports _activity_fs_parent by bare name, so its directory goes on sys.path as under
++# `uv run pytest`.
++
++# Loads every example agent by module path (the `# keep` deps), except the Nexus one, which
++# Bazel does not build; CI runs that case outside Bazel (the pytest-outside-bazel job in
++# .github/workflows/tests.yml).
++
+ py_library(
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
+-)
+-
+-py_library(
+-    name = "conftest",
+-    testonly = True,
+-    srcs = ["conftest.py"],
+-    imports = [".."],
+-    visibility = ["//:__subpackages__"],
+-    deps = ["@pypi//temporalio"],
+-)
+-
+-agent_kit_pytest_test(
+-    name = "test_packaged_distributions",
+-    srcs = ["test_packaged_distributions.py"],
+-    data = ["//python:dists"],
+-    env = {"PYTHON_DISTS": "$(rootpath //python:dists)"},
+-    imports = [".."],
+-    deps = [
+-        # The package's third-party dependencies, for importing the extracted wheel.
+-        "//python/temporal_agent_kit",  # keep
+-        ":conftest",
+-        "@pypi//pytest",
+-    ],
+-)
+-
+-agent_kit_pytest_test(
+-    name = "test_development",
+-    srcs = ["test_development.py"],
+-    imports = [".."],
+-    deps = [
+-        ":conftest",
+-        "//python/temporal_agent_kit:development",
+-        "//python/temporal_agent_kit/web:cli",
+-        "//python/temporal_agent_kit/web:doctor",
+-        "@pypi//pytest",
+-    ],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "_activity_fs_parent",
+     srcs = ["_activity_fs_parent.py"],
+     imports = [".."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
+@@ -58,16 +29,19 @@
+     ],
+ )
+ 
+-# Imports _activity_fs_parent by bare name, so its directory goes on sys.path as under
+-# `uv run pytest`.
++py_library(
++    name = "conftest",
++    testonly = True,
++    srcs = ["conftest.py"],
++    imports = [".."],
++    visibility = ["//python:__subpackages__"],
++    deps = ["@pypi//temporalio"],
++)
++
+ agent_kit_pytest_test(
+     name = "test_activity_filesystem",
+     srcs = ["test_activity_filesystem.py"],
+     imports = [".."],
+-    pytest_args = [
+-        "-o",
+-        "pythonpath='. tests'",  # one token: Bazel shell-splits args
+-    ],
+     deps = [
+         ":_activity_fs_parent",
+         ":conftest",
+@@ -84,28 +58,12 @@
+     ],
+ )
+ 
+-# Loads every example agent by module path (the `# keep` deps), except the Nexus one, which
+-# Bazel does not build; CI runs that case outside Bazel (the pytest-outside-bazel job in
+-# .github/workflows/tests.yml).
+ agent_kit_pytest_test(
+     name = "test_agent_schema",
+     srcs = ["test_agent_schema.py"],
+-    data = ["//python/examples/tictactoe:agents_files"],
+     imports = [".."],
+-    pytest_args = ["--deselect=tests/test_agent_schema.py::test_every_example_agent_has_a_deterministic_self_contained_schema[examples.nexus_hello.workflow:NexusHelloAgentWorkflow]"],
+     deps = [
+         ":conftest",
+-        "//python/examples/auto_mode:workflow",  # keep
+-        "//python/examples/callback_tools/coding_agent:workflow",  # keep
+-        "//python/examples/callback_tools/wiki_agent:workflow",  # keep
+-        "//python/examples/monty:conversational_subagent_workflow",  # keep
+-        "//python/examples/monty:conversational_workflow",  # keep
+-        "//python/examples/monty:workflow",  # keep
+-        "//python/examples/openai_hello:workflow",  # keep
+-        "//python/examples/pydantic_ai_hello:workflow",  # keep
+-        "//python/examples/react_agent:workflow",  # keep
+-        "//python/examples/strands_hello:workflow",  # keep
+-        "//python/examples/tictactoe:workflow",  # keep
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_schema",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+@@ -169,6 +127,23 @@
+ )
+ 
+ agent_kit_pytest_test(
++    name = "test_close_after_idle",
++    srcs = ["test_close_after_idle.py"],
++    imports = [".."],
++    deps = [
++        ":conftest",
++        "//python/temporal_agent_kit:__init__",
++        "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:subagent_activities",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "@pypi//pydantic",
++        "@pypi//pytest",
++        "@pypi//pytest_asyncio",
++        "@pypi//temporalio",
++    ],
++)
++
++agent_kit_pytest_test(
+     name = "test_code_mode",
+     srcs = ["test_code_mode.py"],
+     imports = [".."],
+@@ -212,12 +187,14 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_title_from_message",
+-    srcs = ["test_title_from_message.py"],
++    name = "test_development",
++    srcs = ["test_development.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "//python/temporal_agent_kit:development",
++        "//python/temporal_agent_kit/web:cli",
++        "//python/temporal_agent_kit/web:doctor",
+         "@pypi//pytest",
+     ],
+ )
+@@ -236,6 +213,22 @@
+ )
+ 
+ agent_kit_pytest_test(
++    name = "test_initial_message",
++    srcs = ["test_initial_message.py"],
++    imports = [".."],
++    deps = [
++        ":conftest",
++        "//python/temporal_agent_kit:__init__",
++        "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:agent_client",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "@pypi//pytest",
++        "@pypi//pytest_asyncio",
++        "@pypi//temporalio",
++    ],
++)
++
++agent_kit_pytest_test(
+     name = "test_mcp_tool_governance",
+     srcs = ["test_mcp_tool_governance.py"],
+     imports = [".."],
+@@ -287,30 +280,29 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_stream_merge",
+-    srcs = ["test_stream_merge.py"],
++    name = "test_packaged_distributions",
++    srcs = ["test_packaged_distributions.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+-        "//python/temporal_agent_kit:agent_client",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/stream_merge:__init__",
+-        "//python/temporal_agent_kit/stream_merge:cursor",
+         "@pypi//pytest",
+-        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_subagent_init_data",
+-    srcs = ["test_subagent_init_data.py"],
++    name = "test_steering",
++    srcs = ["test_steering.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+         "//python/temporal_agent_kit:__init__",
+         "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit:steering",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "@pypi//pydantic",
++        "//python/temporal_agent_kit/ai_sdks/openai_agents",
++        "@pypi//mcp",
++        "@pypi//mcp_types",
+         "@pypi//pytest",
+         "@pypi//pytest_asyncio",
+         "@pypi//temporalio",
+@@ -318,32 +310,30 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_subagents",
+-    srcs = ["test_subagents.py"],
++    name = "test_stream_merge",
++    srcs = ["test_stream_merge.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+-        "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit:stream_context",
+-        "//python/temporal_agent_kit:subagent_activities",
++        "//python/temporal_agent_kit:agent_client",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "@pypi//pydantic",
++        "//python/temporal_agent_kit/stream_merge:__init__",
++        "//python/temporal_agent_kit/stream_merge:cursor",
+         "@pypi//pytest",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_tool_approvals",
+-    srcs = ["test_tool_approvals.py"],
++    name = "test_subagent_init_data",
++    srcs = ["test_subagent_init_data.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+         "//python/temporal_agent_kit:__init__",
+         "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_client",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
++        "@pypi//pydantic",
+         "@pypi//pytest",
+         "@pypi//pytest_asyncio",
+         "@pypi//temporalio",
+@@ -351,50 +341,43 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_vfs_mount_decl",
+-    srcs = ["test_vfs_mount_decl.py"],
++    name = "test_subagents",
++    srcs = ["test_subagents.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+         "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit/code_mode:vfs",
+-        "//python/temporal_agent_kit/state:__init__",
++        "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit:stream_context",
++        "//python/temporal_agent_kit:subagent_activities",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "@pypi//pydantic",
+         "@pypi//pytest",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_close_after_idle",
+-    srcs = ["test_close_after_idle.py"],
++    name = "test_title_from_message",
++    srcs = ["test_title_from_message.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+-        "//python/temporal_agent_kit:__init__",
+-        "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:subagent_activities",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "@pypi//pydantic",
+         "@pypi//pytest",
+-        "@pypi//pytest_asyncio",
+-        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_steering",
+-    srcs = ["test_steering.py"],
++    name = "test_tool_approvals",
++    srcs = ["test_tool_approvals.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+         "//python/temporal_agent_kit:__init__",
+         "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit:steering",
++        "//python/temporal_agent_kit:agent_client",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/ai_sdks/openai_agents",
+-        "@pypi//mcp",
+-        "@pypi//mcp_types",
+         "@pypi//pytest",
+         "@pypi//pytest_asyncio",
+         "@pypi//temporalio",
+@@ -402,17 +385,15 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_initial_message",
+-    srcs = ["test_initial_message.py"],
++    name = "test_vfs_mount_decl",
++    srcs = ["test_vfs_mount_decl.py"],
+     imports = [".."],
+     deps = [
+         ":conftest",
+-        "//python/temporal_agent_kit:__init__",
+         "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_client",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "//python/temporal_agent_kit/code_mode:vfs",
++        "//python/temporal_agent_kit/state:__init__",
++        "@pypi//pydantic",
+         "@pypi//pytest",
+-        "@pypi//pytest_asyncio",
+-        "@pypi//temporalio",
+     ],
+ )
+--- a/python/tests/ai_sdks/openai_agents/BUILD.bazel
++++ b/python/tests/ai_sdks/openai_agents/BUILD.bazel
+@@ -5,14 +5,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "_mcp_e2e_workflow",
+     srcs = ["_mcp_e2e_workflow.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:__init__",
+         "//python/temporal_agent_kit:agent",
+@@ -28,7 +28,7 @@
+     testonly = True,
+     srcs = ["conftest.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ agent_kit_pytest_test(
+@@ -68,14 +68,11 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_stream_observer",
+-    srcs = ["test_stream_observer.py"],
++    name = "test_model_activity_credentials",
++    srcs = ["test_model_activity_credentials.py"],
+     imports = ["../../.."],
+     deps = [
+         ":conftest",
+-        "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit:stream_context",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/ai_sdks/openai_agents",
+         "//python/tests:conftest",
+         "@pypi//openai",
+@@ -84,11 +81,14 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_model_activity_credentials",
+-    srcs = ["test_model_activity_credentials.py"],
++    name = "test_stream_observer",
++    srcs = ["test_stream_observer.py"],
+     imports = ["../../.."],
+     deps = [
+         ":conftest",
++        "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit:stream_context",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/ai_sdks/openai_agents",
+         "//python/tests:conftest",
+         "@pypi//openai",
+--- a/python/tests/ai_sdks/pydantic_ai/BUILD.bazel
++++ b/python/tests/ai_sdks/pydantic_ai/BUILD.bazel
+@@ -1,49 +1,49 @@
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
+ agent_kit_pytest_test(
+-    name = "test_pydantic_stream_observer",
+-    srcs = ["test_pydantic_stream_observer.py"],
++    name = "test_pydantic_ai_durable_streaming",
++    srcs = ["test_pydantic_ai_durable_streaming.py"],
+     imports = ["../../.."],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit:stream_context",
++        "//python/temporal_agent_kit:plugin",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
+         "//python/tests:conftest",
+         "@pypi//pydantic_ai_slim",
+         "@pypi//pytest",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_pydantic_ai_durable_streaming",
+-    srcs = ["test_pydantic_ai_durable_streaming.py"],
++    name = "test_pydantic_ai_steering",
++    srcs = ["test_pydantic_ai_steering.py"],
+     imports = ["../../.."],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
+-        "//python/temporal_agent_kit:plugin",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
+         "//python/tests:conftest",
+         "@pypi//pydantic_ai_slim",
+-        "@pypi//pytest",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_pydantic_ai_steering",
+-    srcs = ["test_pydantic_ai_steering.py"],
++    name = "test_pydantic_stream_observer",
++    srcs = ["test_pydantic_stream_observer.py"],
+     imports = ["../../.."],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
++        "//python/temporal_agent_kit:stream_context",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/ai_sdks:pydantic_ai",
+         "//python/tests:conftest",
+         "@pypi//pydantic_ai_slim",
+-        "@pypi//temporalio",
++        "@pypi//pytest",
+     ],
+ )
+--- a/python/tests/conformance/BUILD.bazel
++++ b/python/tests/conformance/BUILD.bazel
+@@ -2,6 +2,29 @@
+ load("//bazel:binary.bzl", "agent_kit_module_binary")
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
++# Reads conformance/scenarios/ and writes conformance/goldens/ in the workspace.
++
++# test_goldens against TypeScript's scripted worker: the same scenarios, checks and goldens.
++agent_kit_pytest_test(
++    name = "test_typescript_goldens",
++    srcs = ["test_goldens.py"],
++    data = [
++        "//conformance/goldens",
++        "//conformance/scenarios",
++        "//contract:protocol_files",
++        "//typescript/packages/worker/test/conformance:worker",
++    ],
++    env = {"CONFORMANCE_WORKER": "$(rootpath //typescript/packages/worker/test/conformance:worker)"},
++    imports = ["../.."],
++    deps = [
++        ":driver",
++        ":goldens",
++        "//python/tests:conftest",
++        "@pypi//jsonschema",
++        "@pypi//pytest",
++    ],
++)
++
+ py_library(
+     name = "driver",
+     srcs = ["driver.py"],
+@@ -31,12 +54,9 @@
+     ],
+ )
+ 
+-# Reads conformance/scenarios/ and writes conformance/goldens/ in the workspace.
+ agent_kit_module_binary(
+     name = "goldens_update",
+     srcs = ["goldens_update.py"],
+-    data = ["//bazel/temporal:cli"],
+-    env = {"TEMPORAL_CLI_PATH": "$(rootpath //bazel/temporal:cli)"},
+     imports = ["../.."],
+     visibility = ["//python:__subpackages__"],
+     deps = [
+@@ -76,32 +96,6 @@
+ agent_kit_pytest_test(
+     name = "test_goldens",
+     srcs = ["test_goldens.py"],
+-    data = [
+-        "//conformance/goldens",
+-        "//conformance/scenarios",
+-        "//contract:protocol_files",
+-    ],
+-    imports = ["../.."],
+-    deps = [
+-        ":driver",
+-        ":goldens",
+-        "//python/tests:conftest",
+-        "@pypi//jsonschema",
+-        "@pypi//pytest",
+-    ],
+-)
+-
+-# test_goldens against TypeScript's scripted worker: the same scenarios, checks and goldens.
+-agent_kit_pytest_test(
+-    name = "test_typescript_goldens",
+-    srcs = ["test_goldens.py"],
+-    data = [
+-        "//conformance/goldens",
+-        "//conformance/scenarios",
+-        "//contract:protocol_files",
+-        "//typescript/packages/worker/test/conformance:worker",
+-    ],
+-    env = {"CONFORMANCE_WORKER": "$(rootpath //typescript/packages/worker/test/conformance:worker)"},
+     imports = ["../.."],
+     deps = [
+         ":driver",
+--- a/python/tests/examples/agent_dag/BUILD.bazel
++++ b/python/tests/examples/agent_dag/BUILD.bazel
+@@ -5,14 +5,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "_check_parent",
+     srcs = ["_check_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/agent_dag:workflow",
+         "//python/temporal_agent_kit:agent",
+@@ -26,7 +26,7 @@
+     name = "_echo_step_agent",
+     srcs = ["_echo_step_agent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/agent_dag:models",
+         "//python/examples/agent_dag:step_agent",
+--- a/python/tests/examples/auto_mode/BUILD.bazel
++++ b/python/tests/examples/auto_mode/BUILD.bazel
+@@ -5,7 +5,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ agent_kit_pytest_test(
+--- a/python/tests/examples/code_mode_memory/BUILD.bazel
++++ b/python/tests/examples/code_mode_memory/BUILD.bazel
+@@ -5,7 +5,7 @@
+     name = "_memory_e2e_parent",
+     srcs = ["_memory_e2e_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/code_mode_memory:local_disk",
+         "//python/examples/code_mode_memory:workflow",
+--- a/python/tests/examples/monty/BUILD.bazel
++++ b/python/tests/examples/monty/BUILD.bazel
+@@ -5,14 +5,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "_code_mode_e2e_parent",
+     srcs = ["_code_mode_e2e_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit:agent",
+         "//python/temporal_agent_kit:agent_workflow",
+@@ -26,7 +26,7 @@
+     name = "_code_mode_vfs_e2e_parent",
+     srcs = ["_code_mode_vfs_e2e_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":_code_mode_e2e_parent",
+         "//python/temporal_agent_kit:agent",
+@@ -40,7 +40,7 @@
+     name = "_subagent_e2e_parent",
+     srcs = ["_subagent_e2e_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/monty:workflow",
+         "//python/temporal_agent_kit:agent",
+--- a/python/tests/examples/tictactoe/BUILD.bazel
++++ b/python/tests/examples/tictactoe/BUILD.bazel
+@@ -5,7 +5,7 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ agent_kit_pytest_test(
+--- a/python/tests/plugin/BUILD.bazel
++++ b/python/tests/plugin/BUILD.bazel
+@@ -1,6 +1,7 @@
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
+ # Imports the OpenAI Agents plugin through pytest.importorskip (the `# keep` dep).
++
+ agent_kit_pytest_test(
+     name = "test_plugin",
+     srcs = ["test_plugin.py"],
+@@ -10,7 +11,6 @@
+         "//python/temporal_agent_kit:plugin",
+         "//python/temporal_agent_kit:subagent_activities",
+         "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/ai_sdks/openai_agents",  # keep
+         "//python/temporal_agent_kit/utils:large_payload",
+         "//python/tests:conftest",
+         "@pypi//pytest",
+--- a/python/tests/state/BUILD.bazel
++++ b/python/tests/state/BUILD.bazel
+@@ -1,11 +1,14 @@
+ load("@aspect_rules_py//py:defs.bzl", "py_library")
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
++# Runs `python -c` from the source tree, which imports temporal_agent_kit through
++# its package __init__ (the `# keep` dep).
++
+ py_library(
+     name = "bench_state",
+     srcs = ["bench_state.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         ":models",
+         ":support",
+@@ -18,7 +21,7 @@
+     name = "models",
+     srcs = ["models.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["//python/temporal_agent_kit/state:__init__"],
+ )
+ 
+@@ -26,7 +29,7 @@
+     name = "replay",
+     srcs = ["replay.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit/state:__init__",
+         "@pypi//jsonpatch",
+@@ -37,7 +40,7 @@
+     name = "support",
+     srcs = ["support.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/temporal_agent_kit/state:__init__",
+         "//python/temporal_agent_kit/state:events",
+@@ -49,7 +52,7 @@
+     testonly = True,
+     srcs = ["conftest.py"],
+     imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = ["@pypi//hypothesis"],
+ )
+ 
+@@ -132,8 +135,6 @@
+     ],
+ )
+ 
+-# Runs `python -c` from the source tree, which imports temporal_agent_kit through
+-# its package __init__ (the `# keep` dep).
+ agent_kit_pytest_test(
+     name = "test_property",
+     srcs = ["test_property.py"],
+@@ -143,7 +144,6 @@
+         ":models",
+         ":replay",
+         ":support",
+-        "//python/temporal_agent_kit:__init__",  # keep
+         "//python/temporal_agent_kit/state:__init__",
+         "//python/tests:conftest",
+         "@pypi//hypothesis",
+--- a/python/tests/web/BUILD.bazel
++++ b/python/tests/web/BUILD.bazel
+@@ -1,13 +1,52 @@
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
+ # Loads the tic-tac-toe example by module path (the `# keep` deps).
++
++# Loads example agents by module path (the `# keep` deps).
++
++# Serves the TypeScript agent in //typescript/packages/worker/test/serving from its worker and
++# committed registry.
++
+ agent_kit_pytest_test(
++    name = "test_agent_commands",
++    srcs = ["test_agent_commands.py"],
++    imports = ["../.."],
++    deps = [
++        "//python/temporal_agent_kit/web:__init__",
++        "//python/temporal_agent_kit/web:agent_commands",
++        "//python/temporal_agent_kit/web:app",
++        "//python/temporal_agent_kit/web:cli",
++        "//python/temporal_agent_kit/web:memory_registry_store",
++        "//python/temporal_agent_kit/web:task_queue_status",
++        "//python/tests:conftest",
++        "@pypi//fastapi",
++        "@pypi//pytest",
++    ],
++)
++
++agent_kit_pytest_test(
++    name = "test_agent_registration_routes",
++    srcs = ["test_agent_registration_routes.py"],
++    imports = ["../.."],
++    deps = [
++        "//python/temporal_agent_kit/web:__init__",
++        "//python/temporal_agent_kit/web:app",
++        "//python/temporal_agent_kit/web:memory_registry_store",
++        "//python/temporal_agent_kit/web:registry_changes",
++        "//python/temporal_agent_kit/web:registry_store",
++        "//python/temporal_agent_kit/web:sessions",
++        "//python/temporal_agent_kit/web:task_queue_status",
++        "//python/tests:conftest",
++        "@pypi//fastapi",
++        "@pypi//pytest",
++    ],
++)
++
++agent_kit_pytest_test(
+     name = "test_cli",
+     srcs = ["test_cli.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/examples/tictactoe:board",  # keep
+-        "//python/examples/tictactoe:workflow",  # keep
+         "//python/temporal_agent_kit:agent_schema",
+         "//python/temporal_agent_kit/web:cli",
+         "//python/temporal_agent_kit/web:client",
+@@ -51,235 +90,173 @@
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_packaged_ui",
+-    srcs = ["test_packaged_ui.py"],
+-    data = ["//python/examples/monty:agents_files"],
++    name = "test_nexus_registry_store",
++    srcs = ["test_nexus_registry_store.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/temporal_agent_kit/ui:__init__",
+-        "//python/temporal_agent_kit/web:__init__",
++        "//python/examples/sqlite_registry_store:store",
+         "//python/temporal_agent_kit/web:app",
+-        "//python/temporal_agent_kit/web:memory_registry_store",
++        "//python/temporal_agent_kit/web:nexus_registry_store",
++        "//python/temporal_agent_kit/web:registry_changes",
++        "//python/temporal_agent_kit/web:registry_store",
+         "//python/temporal_agent_kit/web:serve",
+         "//python/tests:conftest",
+-        "@pypi//fastapi",
++        "@pypi//pytest",
++        "@pypi//pytest_asyncio",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+-# Loads example agents by module path (the `# keep` deps).
+ agent_kit_pytest_test(
+-    name = "test_session_init_data",
+-    srcs = ["test_session_init_data.py"],
++    name = "test_packaged_ui",
++    srcs = ["test_packaged_ui.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/examples/react_agent:workflow",  # keep
+-        "//python/examples/tictactoe:workflow",  # keep
+-        "//python/temporal_agent_kit:__init__",
+-        "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_schema",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
++        "//python/temporal_agent_kit/ui:__init__",
+         "//python/temporal_agent_kit/web:__init__",
+         "//python/temporal_agent_kit/web:app",
+         "//python/temporal_agent_kit/web:memory_registry_store",
+-        "//python/temporal_agent_kit/web:registry",
+-        "//python/temporal_agent_kit/web:registry_store",
+-        "//python/temporal_agent_kit/web:sessions",
+-        "//python/temporal_agent_kit/web:task_queue_status",
++        "//python/temporal_agent_kit/web:serve",
+         "//python/tests:conftest",
+         "@pypi//fastapi",
+-        "@pypi//pydantic",
+-        "@pypi//pytest",
+         "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_sessions",
+-    srcs = ["test_sessions.py"],
++    name = "test_registry",
++    srcs = ["test_registry.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/temporal_agent_kit:__init__",
+-        "//python/temporal_agent_kit:agent",
+-        "//python/temporal_agent_kit:agent_client",
+-        "//python/temporal_agent_kit/agent_protocol:__init__",
+-        "//python/temporal_agent_kit/web:__init__",
+-        "//python/temporal_agent_kit/web:memory_registry_store",
+-        "//python/temporal_agent_kit/web:registry_store",
+-        "//python/temporal_agent_kit/web:sessions",
++        "//python/temporal_agent_kit/web:registry",
+         "//python/tests:conftest",
+-        "@pypi//httpx",
++        "@pypi//jsonschema",
+         "@pypi//pytest",
+-        "@pypi//pytest_asyncio",
+-        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_task_queue_status",
+-    srcs = ["test_task_queue_status.py"],
++    name = "test_registry_changes",
++    srcs = ["test_registry_changes.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/temporal_agent_kit/web:__init__",
+         "//python/temporal_agent_kit/web:memory_registry_store",
++        "//python/temporal_agent_kit/web:registry_changes",
+         "//python/temporal_agent_kit/web:registry_store",
+-        "//python/temporal_agent_kit/web:task_queue_status",
+         "//python/tests:conftest",
+-        "@pypi//fastapi",
+-        "@pypi//protobuf",
+-        "@pypi//temporalio",
+-    ],
+-)
+-
+-agent_kit_pytest_test(
+-    name = "test_serve",
+-    srcs = ["test_serve.py"],
+-    imports = ["../.."],
+-    deps = [
+-        "//python/temporal_agent_kit/web:serve",
+-        "//python/tests:conftest",
+         "@pypi//pytest",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_registry",
+-    srcs = ["test_registry.py"],
+-    data = [
+-        "//contract:registry_files",
+-        "//python/examples/agent_dag:agents_files",
+-        "//python/examples/auto_mode:agents_files",
+-        "//python/examples/callback_tools/coding_agent:agents_files",
+-        "//python/examples/callback_tools/wiki_agent:agents_files",
+-        "//python/examples/code_mode_memory:agents_files",
+-        "//python/examples/monty:agents_files",
+-        "//python/examples/openai_hello:agents_files",
+-        "//python/examples/pydantic_ai_hello:agents_files",
+-        "//python/examples/react_agent:agents_files",
+-        "//python/examples/strands_hello:agents_files",
+-        "//python/examples/tictactoe:agents_files",
+-    ],
+-    imports = ["../.."],
+-    deps = [
+-        "//python/temporal_agent_kit/web:registry",
+-        "//python/tests:conftest",
+-        "@pypi//jsonschema",
+-        "@pypi//pytest",
+-    ],
+-)
+-
+-# Serves the TypeScript agent in //typescript/packages/worker/test/serving from its worker and
+-# committed registry.
+-agent_kit_pytest_test(
+-    name = "test_typescript_agents",
+-    srcs = ["test_typescript_agents.py"],
+-    data = [
+-        "//typescript/packages/worker/test/serving:registry_files",
+-        "//typescript/packages/worker/test/serving:worker",
+-    ],
+-    env = {"TYPESCRIPT_SERVING_WORKER": "$(rootpath //typescript/packages/worker/test/serving:worker)"},
++    name = "test_registry_workflow",
++    srcs = ["test_registry_workflow.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/temporal_agent_kit/web:__init__",
++        "//python/temporal_agent_kit/web:registry_changes",
++        "//python/temporal_agent_kit/web:registry_store",
++        "//python/temporal_agent_kit/web:registry_workflow",
+         "//python/tests:conftest",
+-        "//python/tests/conformance:driver",
+-        "@pypi//httpx",
+-        "@pypi//pydantic",
+         "@pypi//pytest",
+         "@pypi//pytest_asyncio",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_temporal_ui",
+-    srcs = ["test_temporal_ui.py"],
++    name = "test_serve",
++    srcs = ["test_serve.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/temporal_agent_kit/web:temporal_ui",
++        "//python/temporal_agent_kit/web:serve",
+         "//python/tests:conftest",
+         "@pypi//pytest",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_agent_commands",
+-    srcs = ["test_agent_commands.py"],
++    name = "test_session_init_data",
++    srcs = ["test_session_init_data.py"],
+     imports = ["../.."],
+     deps = [
++        "//python/temporal_agent_kit:__init__",
++        "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:agent_schema",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/web:__init__",
+-        "//python/temporal_agent_kit/web:agent_commands",
+         "//python/temporal_agent_kit/web:app",
+-        "//python/temporal_agent_kit/web:cli",
+         "//python/temporal_agent_kit/web:memory_registry_store",
++        "//python/temporal_agent_kit/web:registry",
++        "//python/temporal_agent_kit/web:registry_store",
++        "//python/temporal_agent_kit/web:sessions",
+         "//python/temporal_agent_kit/web:task_queue_status",
+         "//python/tests:conftest",
+         "@pypi//fastapi",
++        "@pypi//pydantic",
+         "@pypi//pytest",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_agent_registration_routes",
+-    srcs = ["test_agent_registration_routes.py"],
++    name = "test_sessions",
++    srcs = ["test_sessions.py"],
+     imports = ["../.."],
+     deps = [
++        "//python/temporal_agent_kit:__init__",
++        "//python/temporal_agent_kit:agent",
++        "//python/temporal_agent_kit:agent_client",
++        "//python/temporal_agent_kit/agent_protocol:__init__",
+         "//python/temporal_agent_kit/web:__init__",
+-        "//python/temporal_agent_kit/web:app",
+         "//python/temporal_agent_kit/web:memory_registry_store",
+-        "//python/temporal_agent_kit/web:registry_changes",
+         "//python/temporal_agent_kit/web:registry_store",
+         "//python/temporal_agent_kit/web:sessions",
+-        "//python/temporal_agent_kit/web:task_queue_status",
+         "//python/tests:conftest",
+-        "@pypi//fastapi",
++        "@pypi//httpx",
+         "@pypi//pytest",
++        "@pypi//pytest_asyncio",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_registry_changes",
+-    srcs = ["test_registry_changes.py"],
++    name = "test_task_queue_status",
++    srcs = ["test_task_queue_status.py"],
+     imports = ["../.."],
+     deps = [
++        "//python/temporal_agent_kit/web:__init__",
+         "//python/temporal_agent_kit/web:memory_registry_store",
+-        "//python/temporal_agent_kit/web:registry_changes",
+         "//python/temporal_agent_kit/web:registry_store",
++        "//python/temporal_agent_kit/web:task_queue_status",
+         "//python/tests:conftest",
+-        "@pypi//pytest",
++        "@pypi//fastapi",
++        "@pypi//protobuf",
++        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_registry_workflow",
+-    srcs = ["test_registry_workflow.py"],
+-    data = ["registry_workflow_revision_1.history.json"],
++    name = "test_temporal_ui",
++    srcs = ["test_temporal_ui.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/temporal_agent_kit/web:registry_changes",
+-        "//python/temporal_agent_kit/web:registry_store",
+-        "//python/temporal_agent_kit/web:registry_workflow",
++        "//python/temporal_agent_kit/web:temporal_ui",
+         "//python/tests:conftest",
+         "@pypi//pytest",
+-        "@pypi//pytest_asyncio",
+-        "@pypi//temporalio",
+     ],
+ )
+ 
+ agent_kit_pytest_test(
+-    name = "test_nexus_registry_store",
+-    srcs = ["test_nexus_registry_store.py"],
+-    data = ["//contract:registry_store_files"],
++    name = "test_typescript_agents",
++    srcs = ["test_typescript_agents.py"],
+     imports = ["../.."],
+     deps = [
+-        "//python/examples/sqlite_registry_store:store",
+-        "//python/temporal_agent_kit/web:app",
+-        "//python/temporal_agent_kit/web:nexus_registry_store",
+-        "//python/temporal_agent_kit/web:registry_changes",
+-        "//python/temporal_agent_kit/web:registry_store",
+-        "//python/temporal_agent_kit/web:serve",
++        "//python/temporal_agent_kit/web:__init__",
+         "//python/tests:conftest",
++        "//python/tests/conformance:driver",
++        "@pypi//httpx",
++        "@pypi//pydantic",
+         "@pypi//pytest",
+         "@pypi//pytest_asyncio",
+-        "@pypi//temporalio",
+     ],
+ )

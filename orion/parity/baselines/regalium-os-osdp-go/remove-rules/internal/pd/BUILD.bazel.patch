@@ -1,0 +1,30 @@
+--- a/internal/pd/BUILD.bazel
++++ b/internal/pd/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "pd",
+     srcs = [
+@@ -68,12 +76,4 @@
+         "//internal/secure",
+         "//internal/transport",
+     ],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )

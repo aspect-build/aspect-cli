@@ -1,0 +1,7 @@
+--- a/tools/BUILD.bazel
++++ b/tools/BUILD.bazel
+@@ -13,3 +13,4 @@
+     visibility = ["//visibility:public"],
+     with_check = True,
+ )
++# aspect:default_visibility //visibility:public

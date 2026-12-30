@@ -1,0 +1,27 @@
+"""A `lib` in `a` and `b`, each providing `t`, a deferred provider at the root providing `s` with whatever `t` resolves to, and a `use` at the root importing every rule that provides `s`.
+
+The deferred provider's own import of one rule resolves to two: ambiguous, which fails the run whatever the importer asks for."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["a", "b"]:
+        ctx.targets.add("lib", "lib", provides = [generate.Symbol("x", "t")])
+    if ctx.rel == "":
+        ctx.targets.provide(generate.Import("x", "t"), [generate.Symbol("y", "s")])
+        ctx.targets.add("use", "use", attrs = {"deps": [generate.Import("y", "s", multiple = True)]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+rep = generate.language(
+    name = "rep",
+    api = 0,
+    kinds = [
+        generate.kind(name = "lib", loaded_from = "@t//:r.bzl"),
+        generate.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["deps"]),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

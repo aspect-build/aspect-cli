@@ -751,6 +751,13 @@ mod tests {
                     ..AutoUse::default()
                 },
             ),
+            (
+                "languages",
+                AutoUse {
+                    generate_languages: true,
+                    ..AutoUse::default()
+                },
+            ),
             ("none", AutoUse::default()),
             (
                 "tasks",

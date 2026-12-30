@@ -1,0 +1,26 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -5,17 +5,16 @@
+ 
+ gazelle(name = "gazelle")
+ 
+-go_binary(
+-    name = "scurry",
+-    embed = [":scurry_lib"],
+-    visibility = ["//visibility:public"],
+-    x_defs = {"github.com/pjtatlow/scurry/cmd.Version": "{STABLE_VERSION}"},
+-)
+-
+ go_library(
+     name = "scurry_lib",
+     srcs = ["main.go"],
+     importpath = "github.com/pjtatlow/scurry",
+     visibility = ["//visibility:private"],
+     deps = ["//cmd"],
++)
++
++go_binary(
++    name = "scurry",
++    embed = [":scurry_lib"],
++    visibility = ["//visibility:public"],
+ )
