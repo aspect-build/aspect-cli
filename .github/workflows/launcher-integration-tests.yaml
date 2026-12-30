@@ -50,20 +50,19 @@ jobs:
       # always cross-compiled to musl by Bazel, so LLVM_TRIPLE is correct. Here
       # we build with plain cargo on a gnu runner, which would bake in
       # x86_64-unknown-linux-gnu and cause the artifact lookup to fail. Building
-      # for x86_64-unknown-linux-musl (CARGO_BUILD_TARGET) replicates the
-      # production value.
+      # for x86_64-unknown-linux-musl replicates the production value.
       - name: Install musl toolchain (Linux only)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
-          echo "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl" >> "$GITHUB_ENV"
+          echo "LAUNCHER_TARGET=x86_64-unknown-linux-musl" >> "$GITHUB_ENV"
       - uses: ./.github/actions/cargo-patch-crate
       # The tests run this binary from directories outside the checkout, where
       # neither rust-toolchain.toml nor .cargo/config.toml would apply to cargo.
       - name: Build launcher
         run: |
-          launcher=$(cargo build -p aspect-launcher --message-format=json-render-diagnostics \
+          launcher=$(cargo build -p aspect-launcher ${LAUNCHER_TARGET:+--target "$LAUNCHER_TARGET"} --message-format=json-render-diagnostics \
             | jq -r 'select(.reason == "compiler-artifact" and .target.name == "aspect" and .executable != null) | .executable')
           [ -x "$launcher" ] || { echo "FAIL: no aspect-launcher executable in cargo's output: '$launcher'"; exit 1; }
           echo "LAUNCHER=$launcher" >> "$GITHUB_ENV"
