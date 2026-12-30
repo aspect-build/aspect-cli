@@ -780,14 +780,9 @@ fn write_scenario(path: &str, scenario: &Scenario, handshake: Option<&str>) {
 /// The `workspace_config` event naming `BASIL_LOCAL_EXEC_ROOT` as the
 /// execroot, or None when it is not set.
 fn workspace_config() -> Option<BuildEvent> {
-    let local_exec_root = env::var("BASIL_LOCAL_EXEC_ROOT").ok()?;
-    Some(BuildEvent {
-        id: Some(BuildEventId {
-            id: Some(Id::Workspace(WorkspaceConfigId {})),
-        }),
-        payload: Some(Payload::WorkspaceInfo(WorkspaceConfig { local_exec_root })),
-        ..Default::default()
-    })
+    env::var("BASIL_LOCAL_EXEC_ROOT")
+        .ok()
+        .map(workspace_config_at)
 }
 
 /// Wait, for at most [`ATTEMPT_TIMEOUT`], until the reader has moved the
@@ -1362,6 +1357,55 @@ fn scenario(name: &str) -> Scenario {
             }
         }
 
+        // A test run that failed `//pkg:fails`, whose `test.log` Bazel
+        // downloaded from a remote cache: the stream reports it by a
+        // `bytestream://` URI and its path in the output tree, and it holds
+        // `DOWNLOADED_TEST_LOG`. Its stream names the workspace and the
+        // directory basil ran in (`build_started_in`), as Bazel's does.
+        // `downloaded_test_log` writes the log in the workspace's `bazel-out`
+        // and names no exec root; `downloaded_test_log_exec_root` writes it
+        // under an exec root in the scratch folder that its
+        // `workspace_config` names, with no `bazel-out` in the workspace, as
+        // Bazel run with `--symlink_prefix=/` leaves it.
+        "downloaded_test_log" | "downloaded_test_log_exec_root" => {
+            let (workspace, working) = workspace_and_working_dirs();
+            let label = "//pkg:fails";
+            let prefix = ["bazel-out", "k8-fastbuild", "testlogs", "pkg", "fails"];
+            let mut events = vec![build_started_in(workspace.clone(), working)];
+            let root = if name == "downloaded_test_log" {
+                PathBuf::from(&workspace)
+            } else {
+                let exec_root = SCRATCH
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(|| panic!("basil: {name} needs --basil-scratch"))
+                    .join("execroot/_main");
+                events.push(workspace_config_at(exec_root.display().to_string()));
+                exec_root
+            };
+            let dir = root.join(prefix.join("/"));
+            fs::create_dir_all(&dir).expect("basil: output tree");
+            fs::write(dir.join("test.log"), DOWNLOADED_TEST_LOG).expect("basil: writing test.log");
+            events.push(test_result_with_log(
+                label,
+                TestStatus::Failed,
+                File {
+                    file: Some(file::File::Uri(
+                        "bytestream://cache.invalid/blobs/0/0".to_string(),
+                    )),
+                    path_prefix: prefix.iter().map(|p| p.to_string()).collect(),
+                    ..Default::default()
+                },
+            ));
+            events.push(test_summary(label, TestStatus::Failed));
+            events.push(build_finished(3, true));
+            Scenario {
+                attempts: vec![events],
+                exit: ExitBehavior::Code(3),
+                ..Default::default()
+            }
+        }
+
         other => {
             eprintln!("basil: unknown scenario {other:?}");
             process::exit(2);
@@ -1401,6 +1445,70 @@ fn unstructured_command_line() -> BuildEvent {
         last_message: false,
         payload: Some(Payload::UnstructuredCommandLine(UnstructuredCommandLine {
             args: std::env::args().collect(),
+        })),
+        ..Default::default()
+    }
+}
+
+/// `build_started` naming the workspace and the directory the command was
+/// started in, as Bazel's always does.
+fn build_started_in(workspace: String, working: String) -> BuildEvent {
+    let mut event = build_started();
+    if let Some(Payload::Started(started)) = &mut event.payload {
+        started.workspace_directory = workspace;
+        started.working_directory = working;
+    }
+    event
+}
+
+/// `workspace_config` naming the exec root, the directory Bazel's output
+/// tree (`bazel-out/`) lives in.
+fn workspace_config_at(local_exec_root: String) -> BuildEvent {
+    BuildEvent {
+        id: Some(BuildEventId {
+            id: Some(Id::Workspace(WorkspaceConfigId {})),
+        }),
+        payload: Some(Payload::WorkspaceInfo(WorkspaceConfig { local_exec_root })),
+        ..Default::default()
+    }
+}
+
+/// `(workspace, working directory)` as Bazel finds them: the nearest
+/// directory at or above the one basil runs in that holds `MODULE.bazel`,
+/// `REPO.bazel` or `WORKSPACE`, and that directory itself.
+fn workspace_and_working_dirs() -> (String, String) {
+    let cwd = env::current_dir().expect("basil: current directory");
+    let workspace = cwd
+        .ancestors()
+        .find(|d| {
+            ["MODULE.bazel", "REPO.bazel", "WORKSPACE"]
+                .iter()
+                .any(|m| d.join(m).is_file())
+        })
+        .unwrap_or_else(|| panic!("basil: no workspace at or above {}", cwd.display()));
+    (workspace.display().to_string(), cwd.display().to_string())
+}
+
+/// The `test.log` the `downloaded_test_log` scenarios write.
+const DOWNLOADED_TEST_LOG: &str = "FAIL: the downloaded test.log\n";
+
+/// The `test_summary` of a test `label` that ran once, its overall status
+/// `status`.
+fn test_summary(label: &str, status: TestStatus) -> BuildEvent {
+    BuildEvent {
+        id: Some(BuildEventId {
+            id: Some(Id::TestSummary(TestSummaryId {
+                label: label.to_string(),
+                ..Default::default()
+            })),
+        }),
+        payload: Some(Payload::TestSummary(TestSummary {
+            overall_status: status as i32,
+            total_run_count: 1,
+            run_count: 1,
+            attempt_count: 1,
+            shard_count: 1,
+            ..Default::default()
         })),
         ..Default::default()
     }

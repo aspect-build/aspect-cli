@@ -8,23 +8,25 @@ on CircleCI.
 """
 
 load("@aspect//bazel.axl", "BazelTrait")
-load("@aspect//helpers.axl", "file_uri_to_path")
-load("../private/lib/artifacts.axl", "should_collect_test", "testlog_dest_dir")
-load("../private/lib/bazel_results.axl", "bes_get", "test_result_cached")
+load("../private/lib/artifacts.axl", "new_output_roots", "note_output_roots", "should_collect_test", "testlog_dest_dir")
+load("../private/lib/bazel_results.axl", "bes_get", "local_output_path", "test_result_cached", "usable_bb_clientd_root")
 load("../private/lib/circleci.axl", "circleci")
 load("../private/lib/environment.axl", "detail", "detect_ci", "warn")
 load("../private/lib/tar.axl", "tar_create")
 
-def collect_test_xml(ctx, event, strategy: str, entries: dict, upload_failed_attempts: bool) -> None:
+def collect_test_xml(ctx, event, strategy: str, entries: dict, upload_failed_attempts: bool, roots: dict) -> None:
     """Record `{dest: {"src", "cached"}}` for each test.xml in a test_result event.
 
     BEP names every run's, shard's and attempt's file `test.xml`, so dest is
     keyed by `testlog_dest_dir`. Without `upload_failed_attempts` every attempt
     shares one key, so the last collected attempt wins. `cached` covers local
-    and remote cache hits. `bes_get` everywhere so an `aborted` payload variant
-    no-ops instead of raising.
+    and remote cache hits. A file's local path is `local_output_path` under
+    `roots` (`new_output_roots`), which build_started and workspace_config
+    events fill in (`note_output_roots`); one not on disk is skipped.
+    `bes_get` everywhere so an `aborted` payload variant no-ops instead of
+    raising.
     """
-    if event.kind != "test_result":
+    if note_output_roots(roots, event) or event.kind != "test_result":
         return
 
     run = bes_get(event.id, "run", 1) or 1
@@ -42,7 +44,7 @@ def collect_test_xml(ctx, event, strategy: str, entries: dict, upload_failed_att
         name = bes_get(file, "name", "") or ""
         if not name.endswith(".xml"):
             continue
-        src = file_uri_to_path(ctx.std.env, bes_get(file, "file", "") or "")
+        src = local_output_path(file, roots["bb_root"], roots["exec_root"], roots["workspace"])
         if not src or not ctx.std.fs.exists(src):
             continue
         entries[dest_dir + "/" + name] = {"src": src, "cached": cached}
@@ -80,9 +82,10 @@ def _circleci_test_results_impl(ctx: FeatureContext) -> None:
     upload_failed_attempts = ctx.args.upload_failed_attempts
     bazel_trait = ctx.traits[BazelTrait]
     entries = {}
+    roots = new_output_roots(usable_bb_clientd_root(ctx.std))
 
     def _on_build_event(ctx, event):
-        collect_test_xml(ctx, event, strategy, entries, upload_failed_attempts)
+        collect_test_xml(ctx, event, strategy, entries, upload_failed_attempts, roots)
 
     def _on_build_end(ctx, exit_code):
         if not entries:
