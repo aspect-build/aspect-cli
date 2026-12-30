@@ -3036,9 +3036,11 @@ sees it. A repository whose no-op expectation is a baseline patch must instead
 leave each BUILD file as the baseline has it or as checked in: the reference binary
 has every language Orion ports and Gazelle v2, the repository's own may not (cockroach's
 binary has no `gazelle_cc`, whose load fixer adds the baseline's `cc_library`
-load). At the pinned commits every repository passes with the default profile:
-46 with no diff (go-zserio after its recorded setup stop), and cockroach (after its
-recorded setup stop), gascity and cpp_formatting with their baselines.
+load). At the pinned commits every repository passes without formatting its
+checked-in files: 45 with no diff (go-zserio after its recorded setup stop), and
+cockroach (after its recorded setup stop), gascity, cpp_formatting and hermetic-llvm
+with their baselines (hermetic-llvm's moves `implementation_deps` to right after
+`deps`, as buildtools v10.3.0 sorts it).
 
 **Tier 3: differential fuzzing.**
 
