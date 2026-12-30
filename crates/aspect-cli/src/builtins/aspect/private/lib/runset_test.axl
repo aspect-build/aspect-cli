@@ -71,6 +71,8 @@ def _test_declaration_errors(_ctx):
     _fails("an interval past the timeout", lambda: tcp_ready(1, interval_ms = 2000, timeout_ms = 1000), "interval_ms (2000) is longer than timeout_ms (1000)")
     _fails("a zero interval", lambda: tcp_ready(1, interval_ms = 0), "must be positive")
     _fails("an empty check command", lambda: command_ready([]), "the command is empty")
+    _fails("a relative label", lambda: run_target(":server"), ":server is a relative label")
+    _fails("a package-relative label", lambda: run_target("api:server"), "api:server is a relative label")
 
 def _test_runset_names(_ctx):
     _eq("a word", is_runset_name("dev-stack_2"), True)

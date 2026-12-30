@@ -119,11 +119,16 @@ def _member(what: str, name: str, after: list[str], ready: ReadyCheck | None, on
 def run_target(label: str, name: str = "", args: list[str] = [], env: dict[str, str] = {}, after: list[str] = [], ready: ReadyCheck | None = None, once: bool = False) -> RunsetMember:
     """A Bazel target, built with the runset's other targets and run as
     `aspect run` runs one: its rule's `args` ahead of `args`, its rule's
-    environment with `env` over it. `name`, the label unless given, is what
-    other members' `after` lists name it by. With `once`, the target runs to
-    completion, as a migration does: it is ready when it exits 0."""
+    environment with `env` over it. `label` is a full label (`//pkg:name`,
+    `@repo//pkg:name`), since a relative one would name a different target
+    from each directory `aspect run` runs in. `name`, the label unless
+    given, is what other members' `after` lists name it by. With `once`, the
+    target runs to completion, as a migration does: it is ready when it
+    exits 0."""
     if not label:
         fail("run_target: the label is empty")
+    if not label.startswith("//") and not label.startswith("@"):
+        fail("run_target: %s is a relative label; write it in full (`//package:name`), so that it names the same target from every directory" % label)
     name = name or label
     _member("run_target", name, after, ready, once)
     return RunsetMember(name = name, target = label, args = list(args), env = dict(env), after = list(after), ready = ready, once = once)
