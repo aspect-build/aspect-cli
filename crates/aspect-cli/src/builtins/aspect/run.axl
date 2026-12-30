@@ -215,15 +215,7 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, member, label: str, spawn_cwd
     if runnable == None:
         error(ctx.std, "Failed to determine the run entrypoint for %s." % member.target)
         return None
-    ph.update(
-        "running",
-        phases.ProgressStyles(
-            body = "Running %s (watching for changes)..." % label,
-            stream = "Running %s" % member.name,
-        ),
-        kind = "bazel_results",
-        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
-    )
+    _enter_run_phase(ph, label, member.name)
     environment = dict(member.env)
     environment.update(extra_environment)
     command = runnable.command(args = member.args, env = environment, cwd = spawn_cwd)
@@ -232,15 +224,13 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, member, label: str, spawn_cwd
 def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str | None, start) -> struct:
     """One target member of a watch: its change detector, the source tracker
     its protocol candidates mirror the workspace into, its supervisor,
-    `current`, boxed, the target as the last build resolved it (None when
-    it left nothing to run), and `built`, boxed, whether that build
-    succeeded. The supervisor starts it only once `start`, the run's
-    `runset_start` scheduler, has released it, and tells `start` each time
-    it does."""
+    and `current`, boxed, the target as the last build left it to run (None
+    after a failed build, or one that left it nothing to run). The
+    supervisor starts it only once `start`, the run's `runset_start`
+    scheduler, has released it, and tells `start` each time it does."""
     detector = changedetector.new(ctx, member.target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     current = [None]
-    built = [False]
 
     def spawn(environment, stdin):
         if not start.released(member.name):
@@ -258,7 +248,6 @@ def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str
         name = member.name,
     )
     return struct(
-        built = built,
         current = current,
         detector = detector,
         member = member,
@@ -335,7 +324,6 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
         for w in watched:
             resolved = build_result.resolved[w.member.target]
             w.current[0] = resolved.runnable if build_result.status.success else None
-            w.built[0] = build_result.status.success
             if build_result.status.success and resolved.runnable != None:
                 w.detector.capture_baseline(resolved.runnable, report = build_result.report)
             else:
@@ -361,7 +349,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
                 return
             commands[name] = child
             start.started(name)
-        elif w.built[0] and w.current[0] != None:
+        elif w.current[0] != None:
             w.supervisor.restart()
 
     def waiters_note(name):
@@ -463,7 +451,6 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
             w = watched[index]
             resolved = build_result.resolved[w.member.target]
             w.current[0] = resolved.runnable if build_status.success else None
-            w.built[0] = build_status.success
 
             # The child may have exited or a protocol client may have
             # connected during the synchronous rebuild. Establish a sources
