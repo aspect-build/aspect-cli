@@ -1413,8 +1413,8 @@ fn writes_execution_log(asked: bool, recording: bool, version: Option<&semver::V
 /// `info` and `run` probes, a query, `info` itself). A rendered rc's
 /// entries are among the flags; where `rc_read_by_bazel`, the rc files
 /// Bazel reads in `directory`'s workspace are read too, every section of
-/// them ([`bazel::rc::Bazelrc::values_by_section_leniently`]: a file that
-/// fails to parse adds what came before the failure).
+/// them ([`bazel::rc::Bazelrc::values_by_section_leniently`]: a directive
+/// that fails costs only its own line).
 pub(crate) fn note_command_secrets(
     startup_flags: &[String],
     flags: &[String],

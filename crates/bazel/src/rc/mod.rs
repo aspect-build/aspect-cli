@@ -774,33 +774,27 @@ impl Bazelrc {
             .flat_map(|opts| opts.iter().map(|o| o.value.as_str()))
     }
 
-    /// The option values of the rc files Bazel reads in `root` for
-    /// `startup_flags`, one group for each file's section: the files in the
-    /// order Bazel reads them, each one's sections in name order, each as
-    /// written. Each file is read alone, so one that is missing costs only
-    /// its own, and one that fails to parse (as only the CLI may: a
-    /// version-gated import, a relative path) only what follows where it
-    /// failed, an option it left waiting for its value pairing with no
-    /// other file's. A byte that is not UTF-8 in a value costs only itself
-    /// ([`parse::parse_file_lossily`]). For what they hide, never to run
-    /// with.
+    /// Each section's option values of the rc files Bazel reads in `root`
+    /// for `startup_flags`, the sections in name order and each as written,
+    /// in the order Bazel reads the files. Read leniently
+    /// ([`parse::parse_file_lossily`]): a file that is missing adds none, a
+    /// directive that fails (an import not found, a cycle) only its own line,
+    /// and a byte that is not UTF-8 in a value only itself; where Bazel fails
+    /// too, it stops before it runs. For what they hide, never to run with.
     pub fn values_by_section_leniently<S: AsRef<str>>(
         root: &Path,
         startup_flags: &[S],
     ) -> Vec<Vec<String>> {
-        let mut groups = vec![];
+        let (mut sources, mut options, mut stack) = (vec![], HashMap::new(), vec![]);
         for path in discover::discover_rc_files_leniently(root, startup_flags) {
-            let (mut sources, mut options, mut stack) = (vec![], HashMap::new(), vec![]);
-            // What was read before a failure is kept.
+            // Only a file that cannot be read fails, adding none.
             let _ = parse::parse_file_lossily(&path, root, &mut sources, &mut options, &mut stack);
-            let sections: std::collections::BTreeMap<_, _> = options.into_iter().collect();
-            groups.extend(
-                sections
-                    .into_values()
-                    .map(|opts| opts.into_iter().map(|o| o.value).collect()),
-            );
         }
-        groups
+        let sections: std::collections::BTreeMap<_, Vec<RcOption>> = options.into_iter().collect();
+        sections
+            .into_values()
+            .map(|opts| opts.into_iter().map(|o| o.value).collect())
+            .collect()
     }
 
     /// Return the source file path for the given option.
@@ -5434,17 +5428,19 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         assert_eq!(opts[0].value, "--jobs=4");
     }
 
-    /// Each file's sections' values, sections in name order and each as
-    /// written; a named file that is missing loses only its own, one that
-    /// fails to parse only what follows, and a byte that is not UTF-8 in a
-    /// value only itself, though a whole read, as rendering reads, fails.
+    /// Each section's values across the files, sections in name order and
+    /// each as written: a named file that is missing adds none, a directive
+    /// that fails only its own line, and a byte that is not UTF-8 in a value
+    /// only itself, though a whole read, as rendering reads, fails. A value
+    /// the flag before it owns pairs with it across files, as Bazel joins
+    /// them.
     #[test]
-    fn option_values_come_a_section_at_a_time_in_order() {
+    fn values_come_a_section_at_a_time_across_files() {
         let dir = make_workspace();
         let root = dir.path();
         fs::write(
             root.join(".bazelrc"),
-            "test --remote_header\nbuild:ci --remote_header\nbuild:ci x-api-key=CiK3yValue99\nbuild --jobs=4\ntry-import %workspace%/latin1.rc\nbuild --after\n",
+            "test --test_arg=--password\nbuild:ci --remote_header\nbuild:ci x-api-key=CiK3yValue99\nbuild --jobs=4\ntry-import %workspace%/latin1.rc\nbuild --after\n",
         )
         .unwrap();
         fs::write(
@@ -5453,32 +5449,45 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         )
         .unwrap();
         let bad = root.join("bad.rc");
-        fs::write(&bad, "build --kept\nimport\nbuild --lost\n").unwrap();
-        let bazelrc = format!("--bazelrc={}", bad.display());
-        let missing = format!("--bazelrc={}", root.join("missing.rc").display());
+        fs::write(
+            &bad,
+            "build --kept\nimport\nimport %workspace%/gone.rc\nbuild --after_bad\ntest --test_arg=pairVal77xy\n",
+        )
+        .unwrap();
         assert!(
             Bazelrc::new(root, ISOLATE, &[]).is_err(),
             "rendering reads strictly"
         );
+        let bazelrc = format!("--bazelrc={}", bad.display());
+        let missing = format!("--bazelrc={}", root.join("missing.rc").display());
         let mut flags: Vec<&str> = ISOLATE.to_vec();
         flags.push(&bazelrc);
         flags.push(&missing);
+        let sections = Bazelrc::values_by_section_leniently(root, &flags);
         assert_eq!(
-            Bazelrc::values_by_section_leniently(root, &flags),
+            sections,
             vec![
                 vec![
                     "--jobs=4".to_string(),
                     "--copt=caf\u{FFFD}".to_string(),
                     "--remote_header=x-api-key=L4tin1K3y99".to_string(),
-                    "--after".to_string()
+                    "--after".to_string(),
+                    "--kept".to_string(),
+                    "--after_bad".to_string(),
                 ],
                 vec![
                     "--remote_header".to_string(),
                     "x-api-key=CiK3yValue99".to_string()
                 ],
-                vec!["--remote_header".to_string()],
-                vec!["--kept".to_string()],
+                vec![
+                    "--test_arg=--password".to_string(),
+                    "--test_arg=pairVal77xy".to_string()
+                ],
             ]
+        );
+        assert_eq!(
+            crate::bes::redact::values_to_scrub(sections[2].iter().map(String::as_str)),
+            ["pairVal77xy"]
         );
     }
 
