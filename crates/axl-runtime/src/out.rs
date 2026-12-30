@@ -349,11 +349,15 @@ impl Stream {
             // whole.
             None if self.pending.len() > MAX_PENDING + keep => {
                 let floor = self.pending.len() - (MAX_PENDING + keep);
-                let cut = safe_cut(&self.pending, before_shown(&self.pending, keep).max(floor));
-                if cut == 0 {
-                    // Nothing before it can be written alone: an escape left
-                    // open, or a character, from the line's start.
-                    self.pending.len()
+                let at = before_shown(&self.pending, keep).max(floor);
+                // Past a character the line begins with, which can be
+                // written alone; an escape left open from its start can't.
+                let cut = match safe_cut(&self.pending, at) {
+                    0 => safe_start(&self.pending, at),
+                    cut => cut,
+                };
+                if cut == self.pending.len() {
+                    cut
                 } else {
                     let spans = secret_spans(&self.pending, secrets, xml);
                     let within = |at: usize| spans.iter().find(|s| s.start < at && at < s.end);
@@ -672,7 +676,9 @@ impl Early {
 /// no terminal. An unended line past [`MAX_PENDING`] is written in parts, a
 /// carriage return in one overwriting only that part, and a secret whose
 /// parts more than [`MAX_PENDING`] bytes of escapes or of the control
-/// characters the files drop keep apart can be written unredacted.
+/// characters the files drop keep apart, or one still arriving that overlaps
+/// a secret the part ends with, can be written unredacted
+/// ([`Stream::take`]).
 /// `secrets` (the run's secret values: its secret flags' and its typed
 /// variables', those
 /// [`task_record::scrubs`](crate::engine::task_record::scrubs)) are
@@ -873,7 +879,8 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 /// files are ([`redact_line`]). With no secrets they pass through as they come;
 /// with some, a line is held until it ends (past [`MAX_PENDING`], all but what
 /// could begin a secret), so one split across reads is found whole, unless
-/// more than [`MAX_PENDING`] bytes of escapes keep its parts apart. A line is
+/// more than [`MAX_PENDING`] bytes of escapes keep its parts apart or it
+/// overlaps a secret the part before it ends with ([`Stream::take`]). A line is
 /// searched as written and, its escapes skipped, as shown; one with a byte that
 /// is not UTF-8 is searched with each such byte as U+FFFD, and written so only
 /// if a secret is found in it.
@@ -3551,6 +3558,32 @@ mod output_log_tests {
                 started.elapsed()
             );
         }
+    }
+
+    #[test]
+    fn a_long_line_that_begins_with_a_character_is_cut_after_it() {
+        // It shows less than a secret's length, so the cut would fall in its
+        // first character: it is made after it, and what could begin the
+        // secret is still held back.
+        let keep = "s3cr3tvalue".len() - 1;
+        // Exactly past the limit and `keep` once its last byte arrives.
+        let escapes = MAX_PENDING + keep + 1 - "é".len() - "s3cr3t".len();
+        let fives = [0, 2, 1][escapes % 3];
+        let mut line = "é".to_string();
+        line.push_str(&"\x1b[31m".repeat(fives));
+        line.push_str(&"\x1b[m".repeat((escapes - 5 * fives) / 3));
+        line.push_str("s3cr3t");
+        let (last, rest) = line.split_at(line.len() - 1);
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let (dir, mut log) = open_log(&["s3cr3tvalue"]);
+        let mut out = vec![];
+        for read in [last, rest, "value\n"] {
+            out.extend(r.push(read.as_bytes()));
+            log.push(read.as_bytes());
+        }
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(super::strip_escapes(&out), "é<REDACTED>\n");
+        assert_eq!(files(&dir).0, "é<REDACTED>\n");
     }
 
     #[test]
