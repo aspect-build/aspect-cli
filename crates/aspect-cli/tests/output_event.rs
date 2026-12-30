@@ -1390,8 +1390,9 @@ fn a_refused_command_line_says_so() {
 /// the rc (`aspect build`) or Bazel reads it itself (a task's own
 /// `ctx.bazel.build`, `test`, `query`, `info` or `health_check`, which
 /// basil does not, so only the CLI's reading of it can find the rc's
-/// value), that of the workspace the command runs in (`directory =`); and
-/// an rc set with `use_rc`, its startup flags from then on.
+/// value, a file it try-imports that is not UTF-8 included), that of the
+/// workspace the command runs in (`directory =`); and an rc set with
+/// `use_rc`, its startup flags from then on.
 #[test]
 fn a_bazel_commands_hidden_values_are_the_runs_secrets() {
     let own = |call: &str| {
@@ -1483,12 +1484,13 @@ def config(ctx: ConfigContext):
             format!("SEEN = \"f flagHdr1234567 r rcHdr7654321 s subHdr9876543\"\n{config}")
         });
         let root = ws.path();
-        // Where Bazel reads the rc itself, it also try-imports a file the
-        // CLI cannot read (not UTF-8): the rc's value before it still counts.
+        // The root `.bazelrc` a task's own commands have Bazel read first
+        // try-imports a file that is not UTF-8, which Bazel reads and the
+        // CLI renders no rc from: the rc's value after it still counts.
         let rc = "build --remote_header=x-api-key=rcHdr7654321\n";
         let import = "try-import %workspace%/latin1.bazelrc\n";
         let rc = if task == "own" {
-            format!("{rc}{import}")
+            format!("{import}{rc}")
         } else {
             rc.to_string()
         };

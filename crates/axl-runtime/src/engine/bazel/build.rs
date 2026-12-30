@@ -1413,7 +1413,8 @@ fn writes_execution_log(asked: bool, recording: bool, version: Option<&semver::V
 /// `info` and `run` probes, a query, `info` itself). A rendered rc's
 /// entries are among the flags; where `rc_read_by_bazel`, the rc files
 /// Bazel reads in `directory`'s workspace are read too, every section of
-/// them, a file that is missing or cannot be read or parsed adding none.
+/// them, a file that is missing or cannot be read or parsed adding none
+/// (one with a byte that is not UTF-8, which Bazel reads, is read too).
 pub(crate) fn note_command_secrets(
     startup_flags: &[String],
     flags: &[String],
