@@ -40,7 +40,7 @@ load("./runs_list.axl", "tui_runs_list")
 load("./workspaces.axl", "tui_workspaces")
 load("../lib/agent.axl", "under_agent")
 load("../lib/console_settings.axl", "console_settings")
-load("../lib/environment.axl", "ci_var_marks_ci")
+load("../lib/environment.axl", "ci_var_marks_ci", "error")
 load("../lib/history_query.axl", "history_query")
 load("../lib/history_settings.axl", "history_settings")
 load("../lib/random.axl", "random_hex")
@@ -147,7 +147,7 @@ def run_app(ctx, command: list, command_words: list = [], open: str = "") -> int
         why = _open_run(state, open, True)
         if why != None:
             _leave_screen(state, ctx)
-            ctx.std.io.stderr.write("error: " + why + "\n")
+            error(ctx.std, why)
             return 1
     if command:
         record = tui_child.typed_command(["aspect"] + command, state["prompt"]["cwd"])
@@ -417,7 +417,7 @@ def _open_run(state: dict, id: str, only: bool) -> str | None:
         return found["error"]
     record = found["record"]
     if not tui_runs_list.show_past(state, record):
-        return state.get("note") or "run %s cannot be read" % id
+        return state.get("note") or "Run %s cannot be read" % id
     _show_screen(state, "run", "open" if only else "pane")
     return None
 

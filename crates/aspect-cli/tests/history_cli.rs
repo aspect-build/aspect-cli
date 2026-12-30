@@ -95,7 +95,7 @@ fn info_names_a_run_a_newer_aspect_wrote() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let want = format!(
-        "run 00000000-0000-0000-0000-000000000005 was written by a newer aspect (2099.1.0); upgrade to read it · files: {}",
+        "Run 00000000-0000-0000-0000-000000000005 was written by a newer aspect (2099.1.0); upgrade to read it · files: {}",
         folder_of(dir.path(), dir.path()).join(NEWER).display()
     );
     assert!(stderr.contains(&want), "{stderr}");
@@ -198,6 +198,33 @@ fn list_takes_a_workspace_however_it_is_spelled() {
         "--all-tasks names no default listing: {}",
         String::from_utf8_lossy(&every.stderr)
     );
+}
+
+/// A `workspace.json` holding a number AXL cannot hold (`1e400`) is as
+/// good as none: `list` and `list --workspace=all`, which hand each
+/// workspace's file to AXL, still list the run.
+#[test]
+fn list_reads_past_a_workspace_file_with_a_number_too_large_for_a_float() {
+    let dir = scratch(true, |folder| {
+        seed_run(folder);
+        let workspace =
+            std::fs::canonicalize(folder.parent().unwrap().parent().unwrap()).expect("workspace");
+        std::fs::write(
+            folder.join(axl_runtime::engine::history::WORKSPACE_FILE),
+            format!(
+                r#"{{"root": {:?}, "created": "2026-11-02T00:00:00.000Z", "size": 1e400}}"#,
+                workspace.to_string_lossy()
+            ),
+        )
+        .expect("workspace.json");
+    });
+    for args in [&["list"][..], &["list", "--workspace=all"]] {
+        let output = history_in(dir.path(), args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {stdout}{stderr}");
+        assert!(stdout.contains("00000000"), "{args:?}: {stdout}{stderr}");
+    }
 }
 
 /// `list` reads one workspace at a time: the one it runs in, another by
@@ -471,7 +498,7 @@ fn info_says_a_record_does_not_read() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let want = format!(
-        "run 00000000-0000-0000-0000-000000000007's record does not read (task.json damaged, or not written yet) · files: {}",
+        "Run 00000000-0000-0000-0000-000000000007's record does not read (task.json damaged, or not written yet) · files: {}",
         folder_of(dir.path(), dir.path()).join(entry).display()
     );
     assert!(stderr.contains(&want), "{stderr}");
@@ -736,7 +763,7 @@ fn open_refuses_an_unknown_run_and_a_pipe() {
         let unknown = history_in(dir.path(), args);
         assert_eq!(unknown.status.code(), Some(1), "{args:?}: {unknown:?}");
         assert!(
-            String::from_utf8_lossy(&unknown.stderr).contains("error: no run ffffffff"),
+            String::from_utf8_lossy(&unknown.stderr).contains("ERROR: No run ffffffff"),
             "{unknown:?}"
         );
     }

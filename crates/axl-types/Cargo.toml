@@ -2,12 +2,14 @@
 name = "axl-types"
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
 readme.workspace = true
 rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 allocative = "0.3.4"
@@ -16,8 +18,9 @@ derive_more = { version = "2.0.1", features = ["display"] }
 dupe = "0.9.1"
 serde = "1"
 # `preserve_order`: `json.decode` keeps a document's key order, and
-# `json.encode(indent = ...)` keeps a dict's key order.
-serde_json = { version = "1.0.145", features = ["preserve_order"] }
+# `json.encode(indent = ...)` keeps a dict's key order. `arbitrary_precision`,
+# which starlark turns on too: `base::check_json_numbers` reads a number's text.
+serde_json = { version = "1.0.145", features = ["arbitrary_precision", "preserve_order"] }
 starlark = "0.14.2"
 
 [target.'cfg(unix)'.dependencies]

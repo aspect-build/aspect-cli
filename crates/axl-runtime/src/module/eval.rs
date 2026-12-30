@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -18,9 +18,9 @@ use crate::module::AutoUse;
 use crate::module::AxlLocalDep;
 use crate::module::Dep;
 
-use super::super::eval::{EvalError, join_confined, validate_module_name};
+use super::super::eval::{EvalError, validate_module_name};
 
-use super::module::{AxlArchiveDep, Mod};
+use super::module::{AxlArchiveDep, Mod, UseKind};
 
 #[starlark_module]
 pub fn register_globals(globals: &mut GlobalsBuilder) {
@@ -121,7 +121,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             return Ok(values::none::NoneType);
         }
 
-        let success = store.deps.insert(Dep::Remote(AxlArchiveDep {
+        let success = store.add_dep(Dep::Remote(AxlArchiveDep {
             name: name.to_owned(),
             strip_prefix,
             integrity,
@@ -188,7 +188,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             anyhow::bail!("path `{:?}` is not a directory", abs_path);
         }
 
-        let success = store.deps.insert(Dep::Local(AxlLocalDep {
+        let success = store.add_dep(Dep::Local(AxlLocalDep {
             name: name.to_owned(),
             path: abs_path,
             auto_use: AutoUse {
@@ -204,17 +204,20 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         Ok(values::none::NoneType)
     }
 
+    /// Declares tasks to load: `label` is a `.axl` file of this module,
+    /// relative to its root, and each symbol names a task or task group it
+    /// exports.
+    ///
+    /// Example:
+    /// ```
+    /// use_task("tools/deploy.axl", "deploy")
+    /// ```
     fn use_task<'v>(
         #[starlark(require = pos)] label: String,
         #[starlark(args)] symbols: UnpackListOrTuple<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        let store = Mod::from_eval(eval)?;
-        let absolute_path = join_confined(&store.root, Path::new(&label))?;
-
-        let entry = store.tasks.entry(absolute_path).or_insert((label, vec![]));
-        entry.1.extend(symbols);
-
+        Mod::from_eval(eval)?.declare(UseKind::Task, label, symbols.items)?;
         Ok(values::none::NoneType)
     }
 
@@ -232,9 +235,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = pos)] symbol: String,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        let r#mod = Mod::from_eval(eval)?;
-        let absolute_path = join_confined(&r#mod.root, Path::new(&label))?;
-        r#mod.features.push((absolute_path, symbol));
+        Mod::from_eval(eval)?.declare(UseKind::Feature, label, vec![symbol])?;
         Ok(values::none::NoneType)
     }
 }
@@ -351,12 +352,12 @@ impl ModEvaluator {
     }
 
     /// Evaluate the dependency `name` at `root`. Of its `MODULE.aspect`, it
-    /// keeps the `use_task` entries only when `auto_use.tasks` is set and
-    /// the `use_feature` entries only when `auto_use.features` is set. A
-    /// dependency with neither set is only a module to `load()` from, so
-    /// its `MODULE.aspect` is not read. The tasks and features it reads but
-    /// leaves out are named in a debug line each, as are the dependency's own
-    /// `axl_local_dep` and `axl_archive_dep` declarations, which are ignored.
+    /// keeps the declarations of each [`UseKind`] only when `auto_use` takes
+    /// that kind ([`AutoUse::takes`]). A dependency that takes nothing is
+    /// only a module to `load()` from, so its `MODULE.aspect` is not read.
+    /// The declarations it reads but leaves out are named in a debug line
+    /// per kind, as are the dependency's own `axl_local_dep` and
+    /// `axl_archive_dep` declarations, which are ignored.
     pub fn evaluate_dep(
         &self,
         name: String,
@@ -367,33 +368,32 @@ impl ModEvaluator {
             return Ok(Mod::new(self.root_dir.to_path_buf(), name, root));
         }
         let mut r#mod = self.evaluate(name, root)?;
-        if !auto_use.tasks {
+        for kind in UseKind::ALL {
+            if auto_use.takes(kind) {
+                continue;
+            }
             let mut symbols: Vec<&str> = r#mod
-                .tasks
-                .values()
-                .flat_map(|(_, symbols)| symbols.iter().map(String::as_str))
+                .uses(kind)
+                .flat_map(|u| u.symbols.iter().map(String::as_str))
                 .collect();
             symbols.sort_unstable();
-            trace_unused(&r#mod.name, "tasks", "auto_use_tasks", &symbols);
-            r#mod.tasks.clear();
+            trace_unused(&r#mod.name, kind, &symbols);
         }
-        if !auto_use.features {
-            let symbols: Vec<&str> = r#mod.features.iter().map(|(_, s)| s.as_str()).collect();
-            trace_unused(&r#mod.name, "features", "auto_use_features", &symbols);
-            r#mod.features.clear();
-        }
+        r#mod.uses.retain(|u| auto_use.takes(u.kind));
         Ok(r#mod)
     }
 }
 
-/// Name in a debug line the `symbols` of kind `what` that the dependency
-/// `name` declares but the workspace leaves out, and the `flag` that takes
-/// them; nothing when there are none.
-fn trace_unused(name: &str, what: &str, flag: &str, symbols: &[&str]) {
+/// Name in a debug line the `symbols` of `kind` that the dependency `name`
+/// declares but the workspace leaves out, and the flag that takes them;
+/// nothing when there are none.
+fn trace_unused(name: &str, kind: UseKind, symbols: &[&str]) {
     if !symbols.is_empty() {
         crate::trace!(
-            "module @{name}: not using its {what} {} (set {flag} = True to use them)",
-            symbols.join(", ")
+            "module @{name}: not using its {} {} (set {} = True to use them)",
+            kind.noun(),
+            symbols.join(", "),
+            AutoUse::flag(kind)
         );
     }
 }
@@ -401,6 +401,7 @@ fn trace_unused(name: &str, what: &str, flag: &str, symbols: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::module::UseKind;
 
     /// Evaluate `module_aspect` as a workspace's MODULE.aspect.
     fn evaluate(module_aspect: &str) -> Result<Mod, EvalError> {
@@ -409,6 +410,70 @@ mod tests {
         std::fs::write(dir.path().join(AXL_MODULE_FILE), module_aspect).expect("MODULE.aspect");
         ModEvaluator::new(dir.path().to_path_buf())
             .evaluate(AXL_ROOT_MODULE_NAME.to_string(), dir.path().to_path_buf())
+    }
+
+    /// `use_task` and `use_feature` take one path: each is recorded in
+    /// declaration order, kinds interleaved, with the file joined onto the
+    /// module root, and `use_task` lines naming one file share its first
+    /// declaration.
+    #[test]
+    fn every_use_is_one_declaration_in_order() {
+        let m = evaluate(
+            r#"
+use_feature("f.axl", "F")
+use_task("t.axl", "a")
+use_feature("g.axl", "G")
+use_task("./t.axl", "b")
+"#,
+        )
+        .unwrap();
+        let uses: Vec<_> = m
+            .uses
+            .iter()
+            .map(|u| {
+                (
+                    u.kind,
+                    u.label.as_str(),
+                    u.path.strip_prefix(&m.root).unwrap().to_owned(),
+                    u.symbols.join(","),
+                )
+            })
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                (
+                    UseKind::Feature,
+                    "f.axl",
+                    PathBuf::from("f.axl"),
+                    "F".to_owned()
+                ),
+                (
+                    UseKind::Task,
+                    "t.axl",
+                    PathBuf::from("t.axl"),
+                    "a,b".to_owned()
+                ),
+                (
+                    UseKind::Feature,
+                    "g.axl",
+                    PathBuf::from("g.axl"),
+                    "G".to_owned()
+                ),
+            ]
+        );
+    }
+
+    /// No declaration may name a file outside its module.
+    #[test]
+    fn a_use_outside_the_module_is_refused_for_every_kind() {
+        for call in [
+            "use_task(\"../x.axl\", \"a\")",
+            "use_feature(\"../x.axl\", \"F\")",
+        ] {
+            let err = format!("{:?}", evaluate(call).unwrap_err());
+            assert!(err.contains("is outside of"), "{call}: {err}");
+        }
     }
 
     /// A dependency cannot take the name of the workspace or the builtins.
@@ -433,6 +498,27 @@ mod tests {
             "{err:?}"
         );
         assert!(evaluate(r#"axl_local_dep(name = "mine", path = "dep")"#).is_ok());
+    }
+
+    /// A second dependency of a name declared already is refused, whichever
+    /// kinds the two are.
+    #[test]
+    fn a_duplicate_dep_name_is_refused() {
+        let local = r#"axl_local_dep(name = "x", path = "dep")"#;
+        let archive = r#"axl_archive_dep(name = "x", urls = ["https://x/a.tar.gz"], dev = True)"#;
+        for (first, second) in [
+            (local, local),
+            (local, archive),
+            (archive, local),
+            (archive, archive),
+        ] {
+            let module_aspect = format!("{first}\n{second}\n");
+            let err = evaluate(&module_aspect).expect_err("a duplicate dep is refused");
+            assert!(
+                format!("{err:?}").contains("duplicate axl dep `x` was declared previously."),
+                "{module_aspect}: {err:?}"
+            );
+        }
     }
 
     /// A MODULE.aspect sees exactly AXL's base globals and its own
@@ -465,38 +551,38 @@ mod tests {
         );
     }
 
-    /// `auto_use_tasks` and `auto_use_features` each set their own half of
-    /// a dependency's [`AutoUse`], on both kinds of dependency, and both
+    /// `auto_use_tasks` and `auto_use_features` each set their own part of a
+    /// dependency's [`AutoUse`], on both kinds of dependency, and both
     /// default to off.
     #[test]
     fn auto_use_flags_set_what_a_dep_takes() {
-        for (flags, tasks, features) in [
-            ("", false, false),
-            (", auto_use_tasks = True", true, false),
-            (", auto_use_features = True", false, true),
-            (
-                ", auto_use_tasks = True, auto_use_features = True",
-                true,
-                true,
-            ),
-        ] {
+        let flags = ["auto_use_tasks", "auto_use_features"];
+        for set in 0..4u8 {
+            let on = |i: usize| set & (1 << i) != 0;
+            let args: String = (0..flags.len())
+                .filter(|&i| on(i))
+                .map(|i| format!(", {} = True", flags[i]))
+                .collect();
+            let want = AutoUse {
+                tasks: on(0),
+                features: on(1),
+            };
             for rule in [
-                format!(r#"axl_local_dep(name = "dep", path = "dep"{flags})"#),
+                format!(r#"axl_local_dep(name = "dep", path = "dep"{args})"#),
                 format!(
-                    r#"axl_archive_dep(name = "dep", urls = ["https://x/a.tar.gz"], dev = True{flags})"#
+                    r#"axl_archive_dep(name = "dep", urls = ["https://x/a.tar.gz"], dev = True{args})"#
                 ),
             ] {
                 let r#mod = evaluate(&rule).unwrap_or_else(|e| panic!("{rule}: {e:?}"));
-                let dep = r#mod.deps.iter().next().expect("one dep");
-                assert_eq!(dep.auto_use(), AutoUse { tasks, features }, "{rule}");
+                let dep = r#mod.deps.first().expect("one dep");
+                assert_eq!(dep.auto_use(), want, "{rule}");
             }
         }
     }
 
-    /// A dependency's module keeps the `use_task` entries only under
-    /// `tasks` and the `use_feature` entries only under `features`; one
-    /// that takes neither is not read, so a `MODULE.aspect` that would not
-    /// even parse costs nothing.
+    /// A dependency's module keeps the declarations of each kind only when
+    /// its [`AutoUse`] takes that kind; one that takes nothing is not read,
+    /// so a `MODULE.aspect` that would not even parse costs nothing.
     #[test]
     fn evaluate_dep_keeps_only_what_it_auto_uses() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -508,22 +594,27 @@ mod tests {
         )
         .expect("MODULE.aspect");
         let evaluator = ModEvaluator::new(dir.path().to_path_buf());
-        for (tasks, features) in [(true, false), (false, true), (true, true)] {
+        for set in 1..4u8 {
+            let auto_use = AutoUse {
+                tasks: set & 1 != 0,
+                features: set & 2 != 0,
+            };
             let r#mod = evaluator
-                .evaluate_dep("dep".to_string(), dep.clone(), AutoUse { tasks, features })
+                .evaluate_dep("dep".to_string(), dep.clone(), auto_use)
                 .expect("evaluates");
-            let task_labels: Vec<_> = r#mod.tasks.values().map(|(l, _)| l.as_str()).collect();
-            let feature_symbols: Vec<_> = r#mod.features.iter().map(|(_, s)| s.as_str()).collect();
-            assert_eq!(
-                task_labels,
-                if tasks { vec!["tasks.axl"] } else { vec![] },
-                "tasks={tasks} features={features}"
-            );
-            assert_eq!(
-                feature_symbols,
-                if features { vec!["F"] } else { vec![] },
-                "tasks={tasks} features={features}"
-            );
+            let kept: Vec<_> = r#mod
+                .uses
+                .iter()
+                .map(|u| (u.kind, u.symbols[0].as_str()))
+                .collect();
+            let want: Vec<_> = [
+                (auto_use.tasks, (UseKind::Task, "t")),
+                (auto_use.features, (UseKind::Feature, "F")),
+            ]
+            .into_iter()
+            .filter_map(|(on, kept)| on.then_some(kept))
+            .collect();
+            assert_eq!(kept, want, "{auto_use:?}");
         }
 
         std::fs::write(dep.join(AXL_MODULE_FILE), "use_task(").expect("MODULE.aspect");
@@ -531,7 +622,7 @@ mod tests {
             .evaluate_dep("dep".to_string(), dep.clone(), AutoUse::default())
             .expect("not read");
         assert_eq!((r#mod.name.as_str(), &r#mod.root), ("dep", &dep));
-        assert!(r#mod.tasks.is_empty() && r#mod.features.is_empty());
+        assert!(r#mod.uses.is_empty());
         assert!(
             evaluator
                 .evaluate_dep("dep".to_string(), dep, AutoUse::ALL)
@@ -572,7 +663,10 @@ axl_archive_dep(name = "remote", urls = ["https://x/a.tar.gz"], dev = True)
             .evaluate_dep("dep".to_string(), dep.clone(), AutoUse::ALL)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(r#mod.deps.is_empty(), "{:?}", r#mod.deps);
-        let task_labels: Vec<_> = r#mod.tasks.values().map(|(l, _)| l.as_str()).collect();
+        let task_labels: Vec<_> = r#mod
+            .uses(UseKind::Task)
+            .map(|u| u.label.as_str())
+            .collect();
         assert_eq!(task_labels, ["tasks.axl"]);
 
         std::fs::write(
