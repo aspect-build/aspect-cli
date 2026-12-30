@@ -1,11 +1,12 @@
 ﻿call(
     1,
     *ARGS,
-    **KWARGS
+    **KWARGS,
 )
 
 for x in y:
     pass
+
 # after a one-line for
 # See ../all
 # -----------------------------------------------------------------------

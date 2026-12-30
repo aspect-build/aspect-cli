@@ -1,30 +1,24 @@
 //! The formatter parity corpus in `orion/parity/buildfile/`: every case formats an
-//! input with a builtin profile and compares the bytes with what buildtools'
-//! `build.Format` produces at the profile's commit. Every builtin profile that
-//! reproduces a synced buildtools commit (`crates/starlark-cst/tools/buildtools.json`,
-//! oldest first, the oldest being the default commit) runs; case ids of every
-//! commit but the default end in `@<commit>` (its first 12 hex digits).
+//! input with buildifier's builtin profile and compares the bytes with what
+//! buildtools' `build.Format` produces at the synced release
+//! (`crates/starlark-cst/tools/buildtools.json`).
 //!
 //! Suites:
 //!
-//! - `buildtools/testdata`: buildtools' own `build/testdata` pairs at the default
-//!   commit (2eb4fccefb52), run the way its `print_test.go` runs them (each golden
-//!   is idempotent under the parsers its name allows, each `.in` formats to its
-//!   goldens, BUILD goldens survive `.bzl` formatting and `.bzl` goldens format to
-//!   BUILD goldens, `.error` files fail to parse), including the flags its tests
-//!   set for `.stripslashes.` and `050.` cases.
-//! - `buildtools/testdata-<commit>`: the same at a later commit, the way the later
-//!   `print_test.go` runs them: goldens are idempotent only under their own parser
+//! - `buildtools/testdata`: buildtools' own `build/testdata` pairs, run the way its
+//!   `print_test.go` runs them: goldens are idempotent under their own parser
 //!   (`.build.golden` BUILD, `.bzl.golden` `.bzl`), a plain `.golden` is the output
-//!   of all three parsers, `.default.golden` of the default one, and case 077
-//!   (sorted only as `.bzl`) skips the BUILD/`.bzl` cross checks.
+//!   of all three parsers, `.default.golden` of the default one, `.error` files
+//!   fail to parse, BUILD goldens survive `.bzl` formatting and `.bzl` goldens
+//!   format to BUILD goldens (except case 077, sorted only as `.bzl`), with the
+//!   flags its tests set for `.stripslashes.` and `050.` cases.
 //! - `corpus` (real files), `mutants` (real files mutated to undo what the formatter
 //!   does) and `regressions` (minimised reproductions of fixed port bugs): sets
 //!   described by their `manifest.tsv` (see `orion/parity/buildfile/sets.py`). A
 //!   case `<name>` formats `<name>.in`, parsed as `build.Parse` parses `<name>`, and
 //!   compares it with its golden, or with the input itself when buildtools leaves it
-//!   unchanged, or expects a syntax error. Every case runs at every commit that has
-//!   a column in its manifest.
+//!   unchanged, or expects a syntax error. A manifest settled at another release
+//!   than the profile's fails the test.
 //!
 //! The committed `corpus` and `mutants` are subsets of full sets that
 //! `orion/parity/buildfile/full.sh` regenerates from pinned sources; with
@@ -92,36 +86,9 @@ enum Check {
 
 struct Case {
     id: String,
-    /// The profile to format with, and its commit.
-    profile: Arc<Profile>,
-    commit: String,
     /// The mutation kinds of a mutant, for the report.
     kinds: Vec<String>,
     check: Check,
-}
-
-/// The synced buildtools commits, oldest (the default) first, from the ledger.
-fn commits() -> Vec<String> {
-    let path = repo_root().join("crates/starlark-cst/tools/buildtools.json");
-    let ledger: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    ledger["synced"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["commit"].as_str().unwrap()[..12].to_string())
-        .collect()
-}
-
-/// The builtin profile of each synced commit, in ledger order.
-fn commit_profiles() -> Vec<(String, Arc<Profile>)> {
-    commits()
-        .into_iter()
-        .filter_map(|c| {
-            let p = profiles::buildtools().find(|p| p.buildtools.starts_with(&c))?;
-            Some((c, p.clone()))
-        })
-        .collect()
 }
 
 /// The generated sets, real files and mutants: under `ORION_BUILDFILE_SETS` when set
@@ -138,51 +105,20 @@ struct Failure {
     detail: String,
 }
 
-fn ty_name(ty: FileType) -> &'static str {
-    ty.name()
-}
-
-/// The suffix of the ids of cases at `commit`.
-fn id_suffix(commit: &str, default: &str) -> String {
-    if commit == default {
-        String::new()
-    } else {
-        format!("@{commit}")
-    }
-}
-
-/// The cases of buildtools' `build/testdata` of `commit`, as that commit's
-/// `print_test.go` runs them (see the module docs): `testdata` for the default
-/// commit, `testdata-<commit>` for the others. None when the directory is
-/// missing.
-fn buildtools_cases(commit: &str, default: &str, profile: &Arc<Profile>) -> Option<Vec<Case>> {
-    let legacy = commit == default;
-    let dir_name = if legacy {
-        "testdata".to_string()
-    } else {
-        format!("testdata-{commit}")
-    };
-    let dir = root().join("buildtools").join(dir_name);
-    if !dir.is_dir() {
-        return None;
-    }
+/// The cases of buildtools' `build/testdata`, as its `print_test.go` runs them
+/// (see the module docs).
+fn buildtools_cases() -> Vec<Case> {
+    let dir = root().join("buildtools/testdata");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .expect("buildtools testdata")
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     let exists = |n: &str| dir.join(n).exists();
-    let suffix = id_suffix(commit, default);
     let mut cases = Vec::new();
     let mut format = |suite: &str, input: &str, golden: &str, ty: FileType| {
-        let id = format!(
-            "buildtools/{suite}/{input}->{golden}@{}{suffix}",
-            ty_name(ty)
-        );
         cases.push(Case {
-            id,
-            profile: profile.clone(),
-            commit: commit.to_string(),
+            id: format!("buildtools/{suite}/{input}->{golden}@{}", ty.name()),
             kinds: Vec::new(),
             check: Check::Format {
                 input: dir.join(input),
@@ -197,63 +133,33 @@ fn buildtools_cases(commit: &str, default: &str, profile: &Arc<Profile>) -> Opti
     let bzl_types = [FileType::Bzl, FileType::Default];
     // Cases whose `.bzl` formatting sorts what BUILD formatting does not, so the
     // two goldens do not convert into each other.
-    let irreversible = |prefix: &str| !legacy && prefix == "077";
+    let irreversible = |prefix: &str| prefix == "077";
 
     for n in names.iter().filter(|n| n.ends_with(".golden")) {
-        if !legacy {
-            if n.ends_with(".build.golden") {
-                format("golden", n, n, FileType::Build);
-            } else if n.ends_with(".bzl.golden") {
-                format("golden", n, n, FileType::Bzl);
-            }
-            continue;
-        }
-        if !n.ends_with(".bzl.golden") {
+        if n.ends_with(".build.golden") {
             format("golden", n, n, FileType::Build);
-        }
-        if !n.ends_with(".build.golden") {
-            for ty in bzl_types {
-                format("golden", n, n, ty);
-            }
+        } else if n.ends_with(".bzl.golden") {
+            format("golden", n, n, FileType::Bzl);
         }
     }
     for n in names.iter().filter(|n| n.ends_with(".in")) {
         let prefix = &n[..n.len() - 3];
-        if !legacy {
-            let outs = [
-                (
-                    "golden",
-                    &[FileType::Default, FileType::Bzl, FileType::Build][..],
-                ),
-                ("default.golden", &[FileType::Default]),
-                ("bzl.golden", &[FileType::Bzl]),
-                ("build.golden", &[FileType::Build]),
-                ("stripslashes.golden", &[FileType::Build]),
-            ];
-            for (ext, types) in outs {
-                let out = format!("{prefix}.{ext}");
-                if exists(&out) {
-                    for ty in types {
-                        format("rewrite", n, &out, *ty);
-                    }
+        let outs = [
+            (
+                "golden",
+                &[FileType::Default, FileType::Bzl, FileType::Build][..],
+            ),
+            ("default.golden", &[FileType::Default]),
+            ("bzl.golden", &[FileType::Bzl]),
+            ("build.golden", &[FileType::Build]),
+            ("stripslashes.golden", &[FileType::Build]),
+        ];
+        for (ext, types) in outs {
+            let out = format!("{prefix}.{ext}");
+            if exists(&out) {
+                for ty in types {
+                    format("rewrite", n, &out, *ty);
                 }
-            }
-        } else {
-            let (out_bzl, out_build) = if exists(&format!("{prefix}.golden")) {
-                (format!("{prefix}.golden"), format!("{prefix}.golden"))
-            } else {
-                (
-                    format!("{prefix}.bzl.golden"),
-                    format!("{prefix}.build.golden"),
-                )
-            };
-            for ty in bzl_types {
-                format("rewrite", n, &out_bzl, ty);
-            }
-            format("rewrite", n, &out_build, FileType::Build);
-            let strip = format!("{prefix}.stripslashes.golden");
-            if exists(&strip) {
-                format("rewrite", n, &strip, FileType::Build);
             }
         }
         let build = format!("{prefix}.build.golden");
@@ -272,9 +178,7 @@ fn buildtools_cases(commit: &str, default: &str, profile: &Arc<Profile>) -> Opti
     for n in names.iter().filter(|n| n.ends_with(".error")) {
         for ty in bzl_types {
             cases.push(Case {
-                id: format!("buildtools/error/{n}@{}{suffix}", ty_name(ty)),
-                profile: profile.clone(),
-                commit: commit.to_string(),
+                id: format!("buildtools/error/{n}@{}", ty.name()),
                 kinds: Vec::new(),
                 check: Check::SyntaxError {
                     input: dir.join(n),
@@ -284,29 +188,22 @@ fn buildtools_cases(commit: &str, default: &str, profile: &Arc<Profile>) -> Opti
             });
         }
     }
-    Some(cases)
+    cases
 }
 
-/// The cases of a set directory (see `orion/parity/buildfile/sets.py`): each case
-/// of its `manifest.tsv` at each commit with a column, with that commit's
-/// profile.
-fn set_cases(
-    sets: &Path,
-    set: &str,
-    profiles: &[(String, Arc<Profile>)],
-    default: &str,
-) -> Vec<Case> {
+/// The cases of a set directory (see `orion/parity/buildfile/sets.py`), one per
+/// row of its `manifest.tsv`, whose one column must be `commit`'s.
+fn set_cases(sets: &Path, set: &str, profile: &Profile, commit: &str) -> Vec<Case> {
     let dir = sets.join(set);
     let manifest = std::fs::read_to_string(dir.join("manifest.tsv"))
         .unwrap_or_else(|e| panic!("{}: {e}", dir.join("manifest.tsv").display()));
     let mut lines = manifest.lines();
     let header: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
     assert_eq!(
-        header.get(..3),
-        Some(&["# case", "seed", "kinds"][..]),
-        "{set}: manifest.tsv has no column header"
+        header,
+        ["# case", "seed", "kinds", commit],
+        "{set}: manifest.tsv is not settled at buildtools {commit}"
     );
-    let columns = &header[3..];
     let mut cases = Vec::new();
     for line in lines {
         if line.starts_with('#') || line.is_empty() {
@@ -323,50 +220,38 @@ fn set_cases(
             "-" => Vec::new(),
             k => k.split(',').map(str::to_string).collect(),
         };
-        for (commit, cell) in columns.iter().zip(&fields[3..]) {
-            let Some((_, profile)) = profiles.iter().find(|(c, _)| c == commit) else {
-                panic!("{set}: column {commit} has no builtin profile");
-            };
-            let input = dir.join(format!("{name}.in"));
-            let ty = profile.file_type(name);
-            let id = format!("{set}/{name}{}", id_suffix(commit, default));
-            let golden = match *cell {
-                "unchanged" => input.clone(),
-                "golden" => dir.join(format!("{name}.golden")),
-                "error" => {
-                    cases.push(Case {
-                        id,
-                        profile: profile.clone(),
-                        commit: commit.to_string(),
-                        kinds: kinds.clone(),
-                        check: Check::SyntaxError {
-                            input,
-                            name: name.to_string(),
-                            ty,
-                        },
-                    });
-                    continue;
-                }
-                c if c.starts_with("golden:") => {
-                    dir.join(format!("{name}.{}.golden", &c["golden:".len()..]))
-                }
-                c => panic!("unknown cell {c:?} of {set}/{name} at {commit}"),
-            };
-            cases.push(Case {
-                id,
-                profile: profile.clone(),
-                commit: commit.to_string(),
-                kinds: kinds.clone(),
-                check: Check::Format {
-                    input,
-                    golden,
-                    ty,
-                    name: name.to_string(),
-                    strip_slashes: false,
-                    shorten: false,
-                },
-            });
-        }
+        let input = dir.join(format!("{name}.in"));
+        let ty = profile.file_type(name);
+        let id = format!("{set}/{name}");
+        let golden = match fields[3] {
+            "unchanged" => input.clone(),
+            "golden" => dir.join(format!("{name}.golden")),
+            "error" => {
+                cases.push(Case {
+                    id,
+                    kinds,
+                    check: Check::SyntaxError {
+                        input,
+                        name: name.to_string(),
+                        ty,
+                    },
+                });
+                continue;
+            }
+            c => panic!("unknown cell {c:?} of {set}/{name}"),
+        };
+        cases.push(Case {
+            id,
+            kinds,
+            check: Check::Format {
+                input,
+                golden,
+                ty,
+                name: name.to_string(),
+                strip_slashes: false,
+                shorten: false,
+            },
+        });
     }
     cases
 }
@@ -389,7 +274,7 @@ fn first_difference(got: &str, want: &str) -> String {
     "identical lines, different bytes".to_string()
 }
 
-fn run(case: &Case) -> Result<(), Failure> {
+fn run(case: &Case, profile: &Arc<Profile>) -> Result<(), Failure> {
     let fail = |category: &str, detail: String| Failure {
         category: category.to_string(),
         detail,
@@ -406,7 +291,7 @@ fn run(case: &Case) -> Result<(), Failure> {
             let data = std::fs::read(input).map_err(|e| fail("io", e.to_string()))?;
             let want = std::fs::read(golden).map_err(|e| fail("io", e.to_string()))?;
             let text = String::from_utf8(data).map_err(|_| fail("not utf-8", String::new()))?;
-            let mut profile = case.profile.clone();
+            let mut profile = profile.clone();
             if *strip_slashes || *shorten {
                 let p = Arc::make_mut(&mut profile);
                 p.tables.strip_label_leading_slashes = *strip_slashes;
@@ -419,7 +304,7 @@ fn run(case: &Case) -> Result<(), Failure> {
             if got.as_bytes() != want.as_slice() {
                 let want = String::from_utf8_lossy(&want);
                 return Err(fail(
-                    &format!("output differs ({})", ty_name(*ty)),
+                    &format!("output differs ({})", ty.name()),
                     first_difference(&got, &want),
                 ));
             }
@@ -428,7 +313,7 @@ fn run(case: &Case) -> Result<(), Failure> {
         Check::SyntaxError { input, name, ty } => {
             let data = std::fs::read(input).map_err(|e| fail("io", e.to_string()))?;
             let text = String::from_utf8_lossy(&data);
-            match parse_as_with(name, &text, *ty, case.profile.clone()) {
+            match parse_as_with(name, &text, *ty, profile) {
                 Ok(_) => Err(fail("no syntax error", String::new())),
                 Err(_) => Ok(()),
             }
@@ -437,15 +322,15 @@ fn run(case: &Case) -> Result<(), Failure> {
 }
 
 /// The file type a report groups a case under: its parser, with the file names
-/// whose type differs between buildtools commits shown, and whether the case
-/// expects a syntax error.
+/// whose type is easy to mistake shown, and whether the case expects a syntax
+/// error.
 fn type_label(case: &Case) -> String {
     let (name, ty, error) = match &case.check {
         Check::Format { name, ty, .. } => (name, ty, ""),
         Check::SyntaxError { name, ty, .. } => (name, ty, ", syntax error"),
     };
     let base = name.rsplit('/').next().unwrap_or(name);
-    let ty = ty_name(*ty);
+    let ty = ty.name();
     match base {
         "REPO.bazel" | "VENDOR.bazel" => format!("{ty} ({base}{error})"),
         b if b.ends_with(".build.bazel") => format!("{ty} (*.build.bazel{error})"),
@@ -454,21 +339,11 @@ fn type_label(case: &Case) -> String {
     }
 }
 
-/// Prints pass counts per mutation kind and per file type for the cases of `set`
-/// at `commit`.
-fn report_groups(
-    set: &str,
-    commit: &str,
-    default: &str,
-    cases: &[Case],
-    passed: &BTreeSet<String>,
-) {
+/// Prints pass counts per mutation kind and per file type for the cases of `set`.
+fn report_groups(set: &str, cases: &[Case], passed: &BTreeSet<String>) {
     let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     let mut by_type: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
-    for c in cases
-        .iter()
-        .filter(|c| c.id.starts_with(set) && c.commit == commit)
-    {
+    for c in cases.iter().filter(|c| c.id.starts_with(set)) {
         let ok = usize::from(passed.contains(&c.id));
         for k in &c.kinds {
             let e = by_kind.entry(k.clone()).or_default();
@@ -479,10 +354,9 @@ fn report_groups(
         e.0 += ok;
         e.1 += 1;
     }
-    let at = id_suffix(commit, default);
     for (what, map) in [("kind", &by_kind), ("file type", &by_type)] {
         for (k, (ok, total)) in map {
-            eprintln!("    {set}{at} {what} {k}: {ok}/{total} pass");
+            eprintln!("    {set} {what} {k}: {ok}/{total} pass");
         }
     }
 }
@@ -500,26 +374,20 @@ fn formatter_corpus() {
 
     let full = std::env::var_os("ORION_BUILDFILE_SETS").map(PathBuf::from);
     let sets_dir = full.clone().unwrap_or_else(root);
-    let profiles = commit_profiles();
-    let default = profiles[0].0.clone();
-    let mut cases = Vec::new();
-    for (commit, profile) in &profiles {
-        match buildtools_cases(commit, &default, profile) {
-            Some(c) => cases.extend(c),
-            None => eprintln!("buildtools/ at {commit}: no testdata"),
-        }
-    }
+    let profile = profiles::default_profile();
+    let commit = &profile.buildtools[..12];
+    let mut cases = buildtools_cases();
     for set in SETS {
-        cases.extend(set_cases(&sets_dir, set, &profiles, &default));
+        cases.extend(set_cases(&sets_dir, set, &profile, commit));
     }
     for set in FIXED_SETS {
-        cases.extend(set_cases(&root(), set, &profiles, &default));
+        cases.extend(set_cases(&root(), set, &profile, commit));
     }
 
     let mut passed: BTreeSet<String> = BTreeSet::new();
     let mut failures: Vec<(String, Failure)> = Vec::new();
     for case in &cases {
-        let outcome = std::panic::catch_unwind(|| run(case)).unwrap_or_else(|p| {
+        let outcome = std::panic::catch_unwind(|| run(case, &profile)).unwrap_or_else(|p| {
             let msg = p
                 .downcast_ref::<String>()
                 .cloned()
@@ -539,26 +407,19 @@ fn formatter_corpus() {
     }
 
     for suite in ["buildtools/", "corpus/", "mutants/", "regressions/"] {
-        for (commit, profile) in &profiles {
-            let ids: Vec<&String> = cases
-                .iter()
-                .filter(|c| c.id.starts_with(suite) && c.commit == *commit)
-                .map(|c| &c.id)
-                .collect();
-            if ids.is_empty() {
-                continue;
-            }
-            let ok = ids.iter().filter(|id| passed.contains(**id)).count();
-            eprintln!(
-                "{suite} at {commit} ({}): {ok}/{} pass",
-                profile.name,
-                ids.len()
-            );
-        }
+        let ids: Vec<&String> = cases
+            .iter()
+            .filter(|c| c.id.starts_with(suite))
+            .map(|c| &c.id)
+            .collect();
+        let ok = ids.iter().filter(|id| passed.contains(**id)).count();
+        eprintln!(
+            "{suite} at buildtools {commit} ({}): {ok}/{} pass",
+            profile.name,
+            ids.len()
+        );
     }
-    for (commit, _) in &profiles {
-        report_groups("mutants/", commit, &default, &cases, &passed);
-    }
+    report_groups("mutants/", &cases, &passed);
     let mut by_category: std::collections::BTreeMap<String, Vec<&(String, Failure)>> =
         Default::default();
     for f in &failures {

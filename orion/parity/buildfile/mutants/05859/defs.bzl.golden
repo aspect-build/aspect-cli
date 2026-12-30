@@ -41,7 +41,7 @@ def rust_library(name, rustc_env_files = [], version_key = "", crate_features = 
         }),
         crate_features = crate_features + ["bazel"],
         stamp = stamp,
-        **kwargs
+        **kwargs,
     )
 
 def rust_proc_macro(name, crate_features = [], **kwargs):
@@ -65,5 +65,5 @@ def rust_proc_macro(name, crate_features = [], **kwargs):
             "//conditions:default": [],
         }),
         crate_features = crate_features + ["bazel"],
-        **kwargs
+        **kwargs,
     )

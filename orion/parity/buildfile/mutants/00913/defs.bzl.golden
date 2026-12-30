@@ -1,7 +1,8 @@
 def _mock_ctx(
         environ,  # keep
         go_env,
-        os_name = "linux"):
+        os_name = "linux",
+):
     """Mocks the parts of repository_ctx that compute_env and resolve_go_env use.
 
     Args:

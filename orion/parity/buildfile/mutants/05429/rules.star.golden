@@ -1,7 +1,8 @@
 def goproxy_test_suite(
         # keep
-        name):
-    # last
+        name,
+        # last
+):
     unittest.suite(
         # c71
         name,  # TODO: x

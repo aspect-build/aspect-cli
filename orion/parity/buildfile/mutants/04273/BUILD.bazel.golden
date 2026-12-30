@@ -5,6 +5,7 @@ load(
 
 for x in y:
     pass
+
 # after a one-line for
 
 ts_project(

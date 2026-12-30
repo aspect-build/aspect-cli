@@ -1,11 +1,11 @@
 rule(
     name = "really_bad_formatting",
     visibility = [
-                     "test",  # #
+        "test",  # #
 
-                     # c5
-                 ] +  # keep
-                 glob([
-                     "*.txt",
-                 ]),
+        # c5
+    ] + glob([
+        # keep
+        "*.txt",
+    ]),
 )

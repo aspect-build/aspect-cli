@@ -20,5 +20,5 @@ cc_library(
 call(
     1,
     *ARGS,
-    **KWARGS
+    **KWARGS,
 )

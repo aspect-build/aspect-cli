@@ -38,7 +38,9 @@ def languages_for_version(languages, version):
         result = [Label("//language/defaults")] + result
     return result
 
-def language_package(name):  # last
+def language_package(
+        name,  # last
+):
     """Returns the package path for a language label without resolving it.
  Callers pass label strings from their own repository; we must not call
     Label() on those strings inside macros.

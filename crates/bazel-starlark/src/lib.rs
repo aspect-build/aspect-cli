@@ -1,21 +1,18 @@
 //! Bazel's Starlark dialect on top of `starlark-cst`: file types, the rewrite pass,
 //! labels, formatting profiles, and [`format`], which is byte-identical to
-//! buildtools' `build.Format` (github.com/bazelbuild/buildtools, Apache 2.0; see
-//! NOTICE for the commits).
+//! buildtools' `build.Format` (github.com/bazel-contrib/buildtools, Apache 2.0;
+//! see NOTICE for the release).
 //!
 //! `build.Format` is a rewrite (see [`rewrite()`]) followed by printing in the
-//! layout of the file type. What it does at a given buildtools commit is a
-//! [`Profile`]: the mechanism features it enables, its file-name to file-type
-//! and file-type to layout mappings, its rewrites and their file-type scopes,
-//! the statements each file type keeps together (in MODULE.bazel, a
+//! layout of the file type. What it does is a [`Profile`]: its file-name to
+//! file-type and file-type to layout mappings, its rewrites and their file-type
+//! scopes, the statements each file type keeps together (in MODULE.bazel, a
 //! `bazel_dep` and its override, an extension and its `use_repo`), the calls it
-//! prints on one line when the source did, and its rule tables. Every function
-//! here takes the profile to format with, as a [`Profile`] (or, where a parsed
-//! file keeps it, an [`IntoProfile`]), or a [`Buildtools`] commit, which names
-//! its builtin profile; the functions without `_with` use buildtools
-//! 2eb4fccefb52's (the Gazelle v2 reference's). [`profiles`] holds the builtin
-//! profiles, and `profiles::default_profile()` the one for user-facing
-//! formatting.
+//! prints on one line when the source did, and its rule tables. The functions
+//! with `_with` take the profile to format with, as a [`Profile`] (or, where a
+//! parsed file keeps it, an [`IntoProfile`]); the others use
+//! [`profiles::default_profile()`], buildifier's. [`profiles`] holds the builtin
+//! profiles.
 
 mod gosort;
 mod grouping;
@@ -31,7 +28,6 @@ use std::sync::Arc;
 pub use profile::{IntoProfile, Profile, ProfileSpec, Tables, TablesSpec};
 pub use rewrite::{Rewrite, rewrite, sort_load_args};
 pub use starlark_cst;
-pub use starlark_cst::Buildtools;
 use starlark_cst::{File, ParseError, PrintOptions};
 
 /// The kind of Starlark file, which a profile maps to rewrites and a layout.
@@ -82,9 +78,9 @@ impl FileType {
     }
 }
 
-/// The file type buildtools 2eb4fccefb52's `build.Parse` picks for a file name.
+/// The file type buildifier's `build.Parse` picks for a file name.
 pub fn file_type(filename: &str) -> FileType {
-    file_type_with(filename, Buildtools::default())
+    file_type_with(filename, profiles::default_profile())
 }
 
 /// The file type `profile` maps a file name to (see [`Profile::file_type`]).
@@ -101,13 +97,13 @@ pub struct BazelFile {
     pub profile: Arc<Profile>,
 }
 
-/// Parses `data` as the type [`file_type`] picks for `filename`, as `build.Parse`
-/// at buildtools 2eb4fccefb52.
+/// Parses `data` as the type [`file_type`] picks for `filename`, as buildifier's
+/// `build.Parse`.
 pub fn parse(filename: &str, data: &str) -> Result<BazelFile, ParseError> {
-    parse_with(filename, data, Buildtools::default())
+    parse_with(filename, data, profiles::default_profile())
 }
 
-/// Parses `data` as the type `profile` maps `filename` to, with its features.
+/// Parses `data` as the type `profile` maps `filename` to.
 pub fn parse_with(
     filename: &str,
     data: &str,
@@ -118,13 +114,13 @@ pub fn parse_with(
     parse_as_with(filename, data, ty, profile)
 }
 
-/// Parses `data` as a file of type `ty`, as `build.ParseBuild` and its siblings at
-/// buildtools 2eb4fccefb52.
+/// Parses `data` as a file of type `ty`, as `build.ParseBuild` and its siblings,
+/// keeping buildifier's profile with it.
 pub fn parse_as(filename: &str, data: &str, ty: FileType) -> Result<BazelFile, ParseError> {
-    parse_as_with(filename, data, ty, Buildtools::default())
+    parse_as_with(filename, data, ty, profiles::default_profile())
 }
 
-/// Parses `data` as a file of type `ty` with `profile`'s features.
+/// Parses `data` as a file of type `ty`, keeping `profile` with it.
 pub fn parse_as_with(
     filename: &str,
     data: &str,
@@ -133,7 +129,7 @@ pub fn parse_as_with(
 ) -> Result<BazelFile, ParseError> {
     let profile = profile.into_profile();
     Ok(BazelFile {
-        file: starlark_cst::parse_with(filename, data, profile.features)?,
+        file: starlark_cst::parse(filename, data)?,
         ty,
         profile,
     })
@@ -144,7 +140,6 @@ pub fn print_with(file: &File, ty: FileType, profile: &Profile) -> String {
     let rules = profile.print_rules(ty);
     let opts = PrintOptions {
         style: profile.style(ty),
-        features: profile.features,
         rules: Some(&rules),
     };
     starlark_cst::print_file(file, &opts)
@@ -182,14 +177,14 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-/// Formats a file the way buildtools 2eb4fccefb52's `build.Format` does after
-/// `build.Parse`, choosing the file type from `path`.
+/// Formats a file the way buildifier's `build.Format` does after `build.Parse`,
+/// choosing the file type from `path`.
 pub fn format(path: &str, data: &[u8]) -> Result<Vec<u8>, FormatError> {
-    format_with(path, data, Buildtools::default())
+    format_with(path, data, profiles::default_profile())
 }
 
 /// Formats a file under `profile`, choosing the file type from `path`, as
-/// `build.Format` after `build.Parse` at the profile's commit.
+/// `build.Format` after `build.Parse`.
 pub fn format_with(
     path: &str,
     data: &[u8],
@@ -198,8 +193,7 @@ pub fn format_with(
     let profile = profile.as_ref();
     let text = std::str::from_utf8(data).map_err(|_| FormatError::NotUtf8)?;
     let ty = profile.file_type(path);
-    let mut file =
-        starlark_cst::parse_with(path, text, profile.features).map_err(FormatError::Parse)?;
+    let mut file = starlark_cst::parse(path, text).map_err(FormatError::Parse)?;
     rewrite(&mut file, ty, profile);
     Ok(print_with(&file, ty, profile).into_bytes())
 }
@@ -218,18 +212,15 @@ mod tests {
         assert_eq!(file_type("MODULE.bazel"), FileType::Module);
         assert_eq!(file_type("deps.MODULE.bazel"), FileType::Module);
         assert_eq!(file_type("defs.bzl"), FileType::Bzl);
-        assert_eq!(file_type("REPO.bazel"), FileType::Default);
+        assert_eq!(file_type("REPO.bazel"), FileType::Repo);
+        assert_eq!(file_type("a/VENDOR.bazel"), FileType::Vendor);
         assert_eq!(file_type("x.star"), FileType::Default);
-        assert_eq!(file_type("foo.BUILD.bazel"), FileType::Default);
+        assert_eq!(file_type("foo.BUILD.bazel"), FileType::Build);
+        assert_eq!(file_type("build.bzl"), FileType::Bzl);
+        assert_eq!(file_type("MODULE"), FileType::Default);
         assert_eq!(file_type(""), FileType::Default);
         assert_eq!(file_type("BUILD.oss"), FileType::Build);
         assert_eq!(file_type("build.sky"), FileType::Default);
-        let eaa4 = |name| file_type_with(name, Buildtools::AtEaa4d125);
-        assert_eq!(eaa4("REPO.bazel"), FileType::Repo);
-        assert_eq!(eaa4("a/VENDOR.bazel"), FileType::Vendor);
-        assert_eq!(eaa4("foo.BUILD.bazel"), FileType::Build);
-        assert_eq!(eaa4("build.bzl"), FileType::Bzl);
-        assert_eq!(eaa4("MODULE"), FileType::Default);
     }
 
     #[test]

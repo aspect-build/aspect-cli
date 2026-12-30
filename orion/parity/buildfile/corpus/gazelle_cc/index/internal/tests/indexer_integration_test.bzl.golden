@@ -53,5 +53,5 @@ def indexer_integration_test(
             "@rules_go//go/runfiles",
         ],
         tags = tags + ["manual"],
-        **kwargs
+        **kwargs,
     )

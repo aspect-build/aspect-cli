@@ -2,8 +2,11 @@ ts_my_project(
     name = "empty",  # note
     srcs = ["a.ts"] +  # c65
            glob(
-               select({":opt": ["*.txt"], "//conditions:default": ["*.txt"]}),  # #
-           # TODO: x
+               select({
+                   # #
+                   ":opt": ["*.txt"],
+                   "//conditions:default": ["*.txt"],
+               }),  # TODO: x
            ),
 )
 
@@ -16,6 +19,7 @@ ts_my_project(
         "//conditions:default": ["a.spec.ts"],
     }),
 )
+
 x = (
     # leading
     1 +

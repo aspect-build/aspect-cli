@@ -9,7 +9,10 @@ def _class_char(
         return glob_elem[i + 1], i + 2
     return glob_elem[i], i + 1
 
-def _match_tokens(tokens, s):
+def _match_tokens(
+        tokens,
+        s,
+):
     """
     Reports whether tokens match all of s
 

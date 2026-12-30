@@ -4,7 +4,9 @@ P = (
 
 Q = (
 )
+
 R = 1, 2
+
 genrule(
     name =
         "d",

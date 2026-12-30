@@ -1,19 +1,13 @@
 The formatter parity corpus. Every golden is the output of buildtools'
 build.Format, produced by ../reference/buildfmt through the scripts here (see
 sets.py for the set layout and manifest.tsv format); each set's manifest.tsv
-records the result of each case at each synced buildtools commit.
+records the result of each case at the synced buildtools release.
 
 buildtools/testdata/
-  build/testdata of https://github.com/bazelbuild/buildtools at commit
-  2eb4fccefb52eeea5cbae46bd145afc0dc625ad5, unmodified, with buildtools' own
-  goldens. Copyright Google LLC, Apache License 2.0 (buildtools/LICENSE).
-
-buildtools/testdata-eaa4d125b423/
-  The same at commit eaa4d125b4237660202c4c4624863e0de67a4d44, unmodified.
-
-buildtools/testdata-82285db8e1af/
-  The same at commit 82285db8e1af42013d863701e44735b1e07bdefe (v10.2.0, now
-  https://github.com/bazel-contrib/buildtools), unmodified.
+  build/testdata of https://github.com/bazel-contrib/buildtools at commit
+  af3aa417e64763c30d32966d2234df4f5c83597c (v10.3.0), unmodified, with
+  buildtools' own goldens. Copyright Google LLC, Apache License 2.0
+  (buildtools/LICENSE).
 
 corpus/
   Real Starlark files, each stored as <path>.in, with <path>.golden when
@@ -24,7 +18,7 @@ corpus/
   *.MODULE.bazel, *.bzl), skipping vendor/, node_modules/ and bazel-*
   directories, symlinks, files over 64 KiB and files that are not UTF-8,
   keeping the first by path of files with identical contents and the same
-  file type, and leaving out files neither buildtools commit parses.
+  file type, and leaving out files buildtools does not parse.
   minimise.py keeps the subset committed here.
 
   corpus/aspect-cli/      https://github.com/aspect-build/aspect-cli
@@ -43,8 +37,8 @@ corpus/
 
 mutants/
   Excerpts of the corpus files above, mutated by mutate.py (seeded, so the
-  full set regenerates byte for byte) and settled at both buildtools
-  commits; same sources and licenses. minimise.py keeps the subset committed
+  full set regenerates byte for byte) and settled at the buildtools
+  release; same sources and licenses. minimise.py keeps the subset committed
   here.
 
 regressions/

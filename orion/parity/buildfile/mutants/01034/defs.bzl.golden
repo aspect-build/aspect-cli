@@ -1,4 +1,7 @@
-def _bottles_info(bottle_infos, bottles_dir):  # last
+def _bottles_info(
+        bottle_infos,
+        bottles_dir,  # last
+):
     return struct(
         bottle_infos = bottle_infos,
         bottles_dir = bottles_dir,

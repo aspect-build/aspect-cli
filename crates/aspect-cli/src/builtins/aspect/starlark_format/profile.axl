@@ -1,13 +1,9 @@
 """The schema of Starlark formatting profiles, and `derive` to adapt one.
 
 A profile is the policy of a buildifier-style formatter: everything buildtools'
-`build.Format` keeps as data, plus the mechanism features it enables. The Rust
-formatter (`bazel-starlark`) reads a profile once into a frozen struct.
+`build.Format` keeps as data. The Rust formatter (`bazel-starlark`) reads a
+profile once into a frozen struct.
 
-- `features`: mechanism features by name. Parser, walker and printer features
-  are `starlark_cst::Feature`s (`type_annotations`, `def_header_comments`, ...),
-  rewrite features `bazel_starlark::profile::Feature`s (`bzl_visibility_sort`).
-  Grammar features must match a synced buildtools commit's grammar.
 - `file_types`: `(match, value, file type)` rules, first match wins, on the base
   name lowercased without a trailing `.oss`. `match` is `name`, `suffix`, `ext`
   (the extension from the last `.`), `stem` (the name before the extension) or
@@ -50,7 +46,6 @@ Profile = record(
     name = field(str),
     # The buildtools commit the profile reproduces, or "".
     buildtools = field(str, default = ""),
-    features = field(list[str], default = []),
     file_types = field(list[(str, str, str)], default = []),
     layouts = field(dict[str, str], default = {}),
     rewrites = field(list[(str, list[str])], default = []),
@@ -71,11 +66,9 @@ def _merged(base, extra):
 def derive(
         base: Profile,
         name: str,
-        enable: list[str] = [],
-        disable: list[str] = [],
         add: dict[str, typing.Any] = {},
         **replace) -> Profile:
-    """`base` renamed to `name`, with features enabled and disabled, table entries added and fields replaced.
+    """`base` renamed to `name`, with table entries added and fields replaced.
 
     `add` maps `Tables` fields to entries merged into the base's: list entries are
     appended when missing, `name_priority` entries override, booleans replace.
@@ -92,6 +85,5 @@ def derive(
             fail("derive: cannot replace `{}`".format(f))
     fields.update(replace)
     fields["name"] = name
-    fields["features"] = [f for f in fields["features"] if f not in disable] + [f for f in enable if f not in fields["features"]]
     fields["tables"] = Tables(**tables)
     return Profile(**fields)

@@ -8,27 +8,6 @@
 //!
 //! Nodes built by hand (not parsed) leave positions at their zero value, which the
 //! printer treats as "not from the source".
-//!
-//! The tree is the union of what every set of [`Features`](crate::Features)
-//! parses: type aliases, type applications and `...` only come from parsing with
-//! a grammar feature, and the `)` and `:` of a [`DefStmt`] only with
-//! [`Feature::DefHeaderComments`](crate::Feature::DefHeaderComments).
-
-/// One of the two buildtools commits the references vendor, as a shorthand for
-/// its [`Features`](crate::Features) (see [`Buildtools::features`]). The commits
-/// differ in syntax (eaa4d125 adds annotated assignments, `type` aliases, generic
-/// `def`s, `...` and type applications such as `dict[str, int]`), in where
-/// comments attach (after one-line blocks, before the `)` of a `def` header, after
-/// its `:`), in which nodes a walk visits (type annotations from eaa4d125 on) and
-/// in how the printer pads a negative width.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Buildtools {
-    /// buildtools at 2eb4fccefb52, the commit Gazelle v2 vendors.
-    #[default]
-    At2eb4fcc,
-    /// buildtools at eaa4d125b423, the commit aspect-gazelle vendors.
-    AtEaa4d125,
-}
 
 /// A position between two bytes of input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -245,8 +224,7 @@ impl Ident {
     }
 }
 
-/// An identifier with a type annotation: `x: int`, as a parameter or, with
-/// [`Feature::TypeAnnotations`](crate::Feature::TypeAnnotations), as a statement or
+/// An identifier with a type annotation: `x: int`, as a parameter, a statement or
 /// the left side of an assignment.
 #[derive(Clone, Debug)]
 pub struct TypedIdent {
@@ -594,14 +572,12 @@ pub struct DefStmt {
     /// The type parameters of a generic function: an [`Expr::List`] of at least one
     /// [`Expr::Ident`].
     pub type_params: Option<Expr>,
-    /// The `)` closing the parameters, with the comments before it. Set by parsing
-    /// with [`Feature::DefHeaderComments`](crate::Feature::DefHeaderComments); the
-    /// printer then keeps `)` on the line of the last parameter unless comments
-    /// come before it.
+    /// The `)` closing the parameters, with the comments before it; `None` for a
+    /// `def` built by hand. The printer keeps `)` on the line of the last
+    /// parameter when the source did and no comments come before it.
     pub params_end: Option<End>,
-    /// The `:` ending the header, with its end-of-line comments. Set by parsing
-    /// with [`Feature::DefHeaderComments`](crate::Feature::DefHeaderComments),
-    /// where comments after `:` attach to it.
+    /// The `:` ending the header, with its end-of-line comments; `None` for a
+    /// `def` built by hand.
     pub colon: Option<End>,
 }
 

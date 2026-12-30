@@ -17,8 +17,7 @@ Starlark), and applies mutations that undo what the formatter does:
   quoting and escapes (including bytes that are not UTF-8), trailing commas,
   `+`-concatenated lists, `select()`, `bazel_dep` and `use_repo` order, comments
   that stop or force sorting, non-string list elements, comments in `def`
-  headers and one-line blocks, and the type syntax only eaa4d125b423 parses
-  (annotated parameters, assignments and return types, `type` aliases, generic
+  headers and one-line blocks, and type syntax (annotated parameters, assignments and return types, `type` aliases, generic
   `def`s, type applications, `...`; TYPE_SNIPPETS and `random_type`);
 - layout (LAYOUT_KINDS): joined and split lines, comments in every slot
   (whole-line, end-of-line, in lists and call arguments, after any token inside
@@ -30,9 +29,9 @@ The mutations are text edits at source positions from Python's `ast` and
 `tokenize`, which read the Starlark these files use; the type syntax needs
 Python 3.12 or later.
 
-Every candidate is settled with the buildtools oracle at every synced commit
-(see sets.py). A candidate is kept when a commit that parses it changes it and
-no earlier kept case has the same input and file name. The set goes to `--out`
+Every candidate is settled with the buildtools oracle (see sets.py). A
+candidate is kept when buildtools parses and changes it and no earlier kept case
+has the same input and file name. The set goes to `--out`
 (default `<work>/full/mutants`) with its manifest; case `<n>/<file name>`
 records its per-case seed and mutation kinds.
 
@@ -866,7 +865,7 @@ SNIPPETS = [
 ]
 
 
-# Statements in the type syntax of eaa4d125b423, which 2eb4fccefb52 does not parse.
+# Statements in buildtools' type syntax.
 TYPE_SNIPPETS = [
     b"type Pair[K, V] = dict[K, list[V]] | None\n",
     b"type T = Callable[[\n    int,\n    str,\n], int]\n",
@@ -884,7 +883,7 @@ TYPE_SNIPPETS = [
 
 
 def random_type(rnd, depth=0):
-    """A random type expression of the eaa4d125b423 grammar."""
+    """A random type expression of buildtools' type grammar."""
     names = [b"int", b"str", b"bool", b"None", b"Any", b"typing.Sequence", b"T", b"Label"]
     r = rnd.random() if depth < 3 else 0
     if r < 0.4:
@@ -903,9 +902,9 @@ def random_type(rnd, depth=0):
 
 
 def m_type_syntax(data, tree, rnd, ctx):
-    """Adds type syntax that only eaa4d125b423 parses: annotations on the
-    parameters and return type of a `def` (with type parameters), an annotation
-    on a top-level assignment, or a statement from TYPE_SNIPPETS."""
+    """Adds type syntax: annotations on the parameters and return type of a
+    `def` (with type parameters), an annotation on a top-level assignment, or a
+    statement from TYPE_SNIPPETS."""
     src = Src(data)
     defs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.args.args]
     assigns = [s for s in tree.body if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)]
@@ -1126,17 +1125,17 @@ def main():
         with open(p, "wb") as f:
             f.write(data)
         paths.append((name, p))
-    settled = sets.settle_all(args.work, paths)
+    settled = sets.settle(sets.build_buildfmt(args.work), paths)
 
     rows = []
     seen = set()
     stats = {"no-parse": 0, "unchanged": 0, "duplicate": 0}
     for name, target, data, seed, kinds in cands:
-        results = {c: settled[c][name] for c in sets.COMMITS}
-        if not sets.parses_somewhere(results):
+        result = settled[name]
+        if result is None:
             stats["no-parse"] += 1
             continue
-        if all(r is None or r == data for r in results.values()):
+        if result == data:
             stats["unchanged"] += 1
             continue
         key = (data, os.path.basename(name))
@@ -1144,12 +1143,12 @@ def main():
             stats["duplicate"] += 1
             continue
         seen.add(key)
-        row = sets.store_case(out, name, data, results)
+        row = sets.store_case(out, name, data, result)
         row.update(seed=str(seed), kinds=",".join(kinds))
         rows.append(row)
     shutil.rmtree(stage)
     sets.write_manifest(
-        out, sets.COMMITS, rows, "# mutate.py --seed=%d --count=%d; type and kinds per case.\n" % (args.seed, args.count)
+        out, rows, "# mutate.py --seed=%d --count=%d; type and kinds per case.\n" % (args.seed, args.count)
     )
     print(
         "kept %d of %d candidates in %s; dropped %s"

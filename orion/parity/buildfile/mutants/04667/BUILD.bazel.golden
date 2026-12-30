@@ -5,6 +5,7 @@ def k() -> None:
 
 def k() -> None:
     pass
+
 # after a one-line def
 # after a one-line def
 

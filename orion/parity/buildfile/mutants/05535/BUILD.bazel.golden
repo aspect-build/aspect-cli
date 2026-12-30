@@ -32,5 +32,6 @@ def k() -> None:
 
 for x in y:
     pass
+
 # after a one-line for
 # after a one-line def

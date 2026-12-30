@@ -16,6 +16,7 @@ D = {
     # before a
     "a": 2,
 }
+
 x = r'raw \d "q"' + """triple 'single' """
 
 npm_link_all_packages(
@@ -24,11 +25,7 @@ npm_link_all_packages(
 )
 
 js_library(
-    deps = [
-        "//exports-js/bin:tsc",
-        "//exports-js/lib:tsc",
-        "//exports-js/lib2:tsc",
-    ],
+    name = "pkg",
     srcs = [
         "package.json",  #
     ],
@@ -36,5 +33,9 @@ js_library(
         [
             "//:__pkg__",
         ],
-    name = "pkg",
+    deps = [
+        "//exports-js/bin:tsc",
+        "//exports-js/lib:tsc",
+        "//exports-js/lib2:tsc",
+    ],
 )

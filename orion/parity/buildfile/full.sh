@@ -12,9 +12,9 @@
 #   --no-test    Skip the cargo test.
 #
 # Steps: import.py writes <work>/full/corpus (the real files) and mutate.py
-# <work>/full/mutants, both settled at every synced buildtools commit;
+# <work>/full/mutants, both settled at the synced buildtools release;
 # minimise.py selects the committed subsets, and the cargo test runs every case
-# with every builtin buildtools profile with ORION_BUILDFILE_SETS=<work>/full.
+# with ORION_BUILDFILE_SETS=<work>/full.
 # Only this script and the Python scripts it runs need Go; the test reads
 # committed files. mutate.py needs Python 3.12 or later.
 set -euo pipefail

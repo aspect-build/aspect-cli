@@ -5,14 +5,12 @@
 //! codes below. Newlines inside brackets are skipped; at the top level each newline
 //! is a token, and so is a comment alone on its line. Every other comment is kept
 //! aside, as a line comment or an end-of-line (suffix) comment, and attached to the
-//! syntax tree after parsing. The [`Features`] decide which words are keywords,
-//! whether `...` is a token, and where a comment after `):` goes.
+//! syntax tree after parsing.
 //!
 //! Token kinds are this module's own: punctuation is its character code, and
 //! named tokens are numbered from [`FIRST_NAMED`] in the order of [`NAMED`],
-//! which the parser translates to each grammar's codes by name.
+//! which the parser translates to the grammar's codes by name.
 
-use crate::features::{Feature, Features};
 use crate::parse::ParseError;
 use crate::quote::unquote;
 use crate::syntax::{Comment, Position};
@@ -93,9 +91,7 @@ pub(crate) const BREAK: i32 = 57375;
 pub(crate) const CONTINUE: i32 = 57376;
 pub(crate) const INDENT: i32 = 57377;
 pub(crate) const UNINDENT: i32 = 57378;
-/// `...`, a token with [`Feature::TypeAnnotations`] or [`Feature::EllipsisValues`].
 pub(crate) const ELLIPSIS: i32 = 57379;
-/// The keywords of [`Feature::CastIsInstance`].
 pub(crate) const CAST: i32 = 57380;
 pub(crate) const ISINSTANCE: i32 = 57381;
 
@@ -114,7 +110,6 @@ pub(crate) struct Token {
 
 pub(crate) struct Lexer<'a> {
     filename: &'a str,
-    features: Features,
     /// The whole input, with a newline appended.
     complete: Vec<u8>,
     /// Byte offset of the remaining input.
@@ -143,10 +138,10 @@ fn is_ident(c: i32) -> bool {
         || c >= 0x80
 }
 
-fn keyword(tok: &str, features: Features) -> i32 {
+fn keyword(tok: &str) -> i32 {
     match tok {
-        "cast" if features.has(Feature::CastIsInstance) => CAST,
-        "isinstance" if features.has(Feature::CastIsInstance) => ISINSTANCE,
+        "cast" => CAST,
+        "isinstance" => ISINSTANCE,
         "and" => AND,
         "for" => FOR,
         "if" => IF,
@@ -168,13 +163,12 @@ fn keyword(tok: &str, features: Features) -> i32 {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(filename: &'a str, data: &str, features: Features) -> Lexer<'a> {
+    pub fn new(filename: &'a str, data: &str) -> Lexer<'a> {
         let mut complete = Vec::with_capacity(data.len() + 1);
         complete.extend_from_slice(data.as_bytes());
         complete.push(b'\n');
         Lexer {
             filename,
-            features,
             complete,
             rem: 0,
             token_start: 0,
@@ -316,9 +310,8 @@ impl<'a> Lexer<'a> {
                     .copied()
                     .filter(|&b| b != b' ')
                     .collect();
-                let is_suffix = !(prefix.is_empty()
-                    || (prefix == b"):" && !self.features.has(Feature::HeaderSuffixComments))
-                    || matches!(prefix.last(), Some(b'[' | b'(' | b'{')));
+                let is_suffix =
+                    !(prefix.is_empty() || matches!(prefix.last(), Some(b'[' | b'(' | b'{')));
 
                 self.token_start = self.rem;
                 let pos = self.pos;
@@ -403,11 +396,7 @@ impl<'a> Lexer<'a> {
             self.read_rune()?;
             return Ok(self.make(c, pos, None));
         }
-        if c == b'.' as i32
-            && (self.features.has(Feature::TypeAnnotations)
-                || self.features.has(Feature::EllipsisValues))
-            && self.complete[self.rem..].starts_with(b"...")
-        {
+        if c == b'.' as i32 && self.complete[self.rem..].starts_with(b"...") {
             self.rem += 3;
             self.pos.line_rune += 3;
             self.pos.byte += 3;
@@ -494,7 +483,7 @@ impl<'a> Lexer<'a> {
         }
         let tok = self.token_text();
         self.last_token = tok.clone();
-        let kind = match keyword(&tok, self.features) {
+        let kind = match keyword(&tok) {
             0 if tok.as_bytes()[0].is_ascii_digit() => INT,
             0 => IDENT,
             k => k,

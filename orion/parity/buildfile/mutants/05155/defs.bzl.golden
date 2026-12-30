@@ -114,12 +114,12 @@ def aspect_gazelle(
     aspect_gazelle_runner(
         name = name,
         mode = "fix",
-        **common
+        **common,
     )
 
     if with_check:
         aspect_gazelle_runner(
             name = name + ".check",
             mode = "diff",
-            **common
+            **common,
         )

@@ -1,8 +1,9 @@
 # Formatter parity corpus
 
 The cases `cargo test -p bazel-starlark --test corpus` (and the Bazel target
-`//crates/bazel-starlark:corpus_test`) format with every builtin buildtools
-profile and compare against `build.Format`'s goldens. `NOTICE` says where each
+`//crates/bazel-starlark:corpus_test`) format with buildifier's builtin profile
+and compare against the goldens of `build.Format` at the synced buildtools
+release. `NOTICE` says where each
 set comes from; `sets.py` describes the set layout and `manifest.tsv` format.
 
 The scripts that regenerate and settle the sets (`full.sh`, `import.py`,

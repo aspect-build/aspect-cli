@@ -15,6 +15,7 @@ alias(
 
 def k() -> None:
     pass
+
 # after a one-line def
 
 build_test(

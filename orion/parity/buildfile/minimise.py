@@ -6,21 +6,20 @@ Usage: python3 -I minimise.py [--work=DIR] [--full=DIR] [--set=NAME]... [--no-wr
 The full sets (`<full>/corpus` from import.py and `<full>/mutants` from
 mutate.py, default `<work>/full`) are too large to commit and most of their
 cases exercise nothing the others do not. This script keeps, for each set, the
-smallest set of cases it finds whose features cover the features of the whole
-set, and writes it to `corpus/` and `mutants/` next to this script (unless
+smallest set of cases it finds whose fingerprints cover the fingerprints of the
+whole set, and writes it to `corpus/` and `mutants/` next to this script (unless
 `--no-write`). `--set` limits it to the named sets, so each can run on its own.
 
-A case's features come from `crates/bazel-starlark/examples/corpus_features.rs`,
-built with `-C instrument-coverage` (and branch coverage) in `<work>/cov`, which
-formats it with every builtin buildtools profile: its file type, node kinds in
-context, comment slots, printer and rewrite decisions with each profile, and
-every coverage counter of starlark-cst and bazel-starlark that formatting it
-increments. Mutants add `kind <file name> <mutation kind>`, so every mutation
-kind stays represented for every file name it was applied to, and `<commit>
-<file name> <mutation kind>` for each other synced commit whose result for the
-case differs from the default commit's. The cover is greedy: repeatedly the case adding the most uncovered features, ties
-going to the smaller input. Every case whose features include one no other case
-has is kept.
+A case's fingerprint comes from
+`crates/bazel-starlark/examples/corpus_fingerprints.rs`, built with
+`-C instrument-coverage` (and branch coverage) in `<work>/cov`, which formats it
+with buildifier's profile: its file type, node kinds in context, comment slots,
+printer and rewrite decisions, and every coverage counter of starlark-cst and
+bazel-starlark that formatting it increments. Mutants add `kind <file name>
+<mutation kind>`, so every mutation kind stays represented for every file name
+it was applied to. The cover is greedy: repeatedly the case adding the most
+uncovered fingerprint entries, ties going to the smaller input. Every case whose
+fingerprint has an entry no other case has is kept.
 
 Coverage counters are not the coverage itself: a region's count can be an
 expression over counters (`a - b`), so cases that increment the same counters as
@@ -61,12 +60,12 @@ def build_tool(work):
         RUSTFLAGS="-C instrument-coverage -Zcoverage-options=branch --cfg orion_coverage",
     )
     subprocess.run(
-        ["cargo", "build", "-q", "-p", "bazel-starlark", "--example", "corpus_features", "--features", "trace"],
+        ["cargo", "build", "-q", "-p", "bazel-starlark", "--example", "corpus_fingerprints", "--features", "trace"],
         cwd=sets.REPO_ROOT,
         env=env,
         check=True,
     )
-    return os.path.join(target, "debug", "examples", "corpus_features")
+    return os.path.join(target, "debug", "examples", "corpus_fingerprints")
 
 
 def llvm_tool(name):
@@ -76,9 +75,9 @@ def llvm_tool(name):
     return os.path.join(sysroot, "lib", "rustlib", host, "bin", name)
 
 
-def case_features(tool, full, names):
+def case_fingerprints(tool, full, names):
     out = subprocess.run(
-        [tool, "features"] + [os.path.join(full, s) for s in names],
+        [tool, "fingerprints"] + [os.path.join(full, s) for s in names],
         env=dict(os.environ, LLVM_PROFILE_FILE=os.devnull),
         capture_output=True,
         check=True,
@@ -90,17 +89,12 @@ def case_features(tool, full, names):
     return feats
 
 
-def mutant_features(full, feats):
-    _, rows = sets.read_manifest(os.path.join(full, "mutants"))
-    for r in rows:
+def mutant_kinds(full, feats):
+    for r in sets.read_manifest(os.path.join(full, "mutants")):
         cid = "mutants/" + r["case"]
         base = os.path.basename(r["case"])
-        default = r["cells"][sets.DEFAULT_COMMIT]
         for k in r["kinds"].split(","):
             feats[cid].add("kind %s %s" % (base, k))
-            for c, cell in r["cells"].items():
-                if c != sets.DEFAULT_COMMIT and cell != default:
-                    feats[cid].add("%s %s %s" % (c, base, k))
 
 
 def greedy(cases, feats, size):
@@ -186,21 +180,19 @@ def tree_size(d):
 
 
 def write_set(full_dir, out_dir, keep):
-    commits, rows = sets.read_manifest(full_dir)
-    rows = [r for r in rows if r["case"] in keep]
+    rows = [r for r in sets.read_manifest(full_dir) if r["case"] in keep]
     header = sets.header_comments(full_dir).replace("# Selected by minimise.py from the full set; see sets.py.\n", "")
     sets.reset_dir(out_dir)
     for r in rows:
         files = [r["case"] + ".in"]
-        for cell in sorted(set(r["cells"].values())):
-            if cell.startswith("golden"):
-                files.append(os.path.relpath(sets.golden_path(full_dir, r["case"], cell), full_dir))
+        if r["cell"] == "golden":
+            files.append(r["case"] + ".golden")
         for rel in files:
             dst = os.path.join(out_dir, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(os.path.join(full_dir, rel), dst)
     header += "# Selected by minimise.py from the full set; see sets.py.\n"
-    sets.write_manifest(out_dir, commits, rows, header)
+    sets.write_manifest(out_dir, rows, header)
 
 
 def missing(cov_all, cov_kept):
@@ -237,9 +229,9 @@ def main():
     names = args.sets or list(SETS)
 
     tool = build_tool(args.work)
-    feats = case_features(tool, full, names)
+    feats = case_fingerprints(tool, full, names)
     if "mutants" in names:
-        mutant_features(full, feats)
+        mutant_kinds(full, feats)
     for s in names:
         set_dir = os.path.join(full, s)
         cases = sorted(c for c in feats if c.startswith(s + "/"))
@@ -253,7 +245,7 @@ def main():
         greedy_count = len(names)
         names, cov_kept = repair(tool, set_dir, all_names, names, cov_all, args.work)
         print(
-            "%s: kept %d of %d cases (%d by features, %d for coverage); features %d of %d"
+            "%s: kept %d of %d cases (%d by fingerprint, %d for coverage); fingerprint entries %d of %d"
             % (s, len(names), len(cases), greedy_count, len(names) - greedy_count, len(kept_feats), total)
         )
         for m in ("lines", "regions", "branches"):

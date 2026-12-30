@@ -1,18 +1,14 @@
 //! Every `.axl` file in the repository's crates parses under the builtin `axl`
 //! profile, and printing it with that profile (without rewriting) reproduces it
-//! byte for byte. CI formats the files with buildifier 8.5.1 and the profile
-//! follows buildifier v10.2.0, so this checks that the two agree on every
-//! file, that parsing loses nothing (comments, blank lines, layout) and that
+//! byte for byte. CI formats the files with buildifier and the profile follows
+//! the same release, v10.3.0, so this checks that the two agree on every file, that parsing loses nothing (comments, blank lines, layout) and that
 //! AXL syntax such as typed parameters, `->` return types and annotated
 //! assignments is covered.
 //!
-//! The profile, not a fixed feature set, decides the grammar: it is the profile
-//! `bazel-starlark` formats `.axl` files with, so a file it accepts is valid AXL
-//! here even where an older buildtools grammar would reject it. The grammar is
-//! buildifier v10.2.0's, not starlark-rust's: `cast` and `isinstance` are
-//! keywords (`cast_isinstance`), so a file that uses either as a name,
-//! attribute or keyword argument (`cast = 1`, `x.cast`, `f(isinstance = 1)`),
-//! or calls one with a type argument that is not a type expression
+//! The grammar is buildifier v10.3.0's, not starlark-rust's: `cast` and
+//! `isinstance` are keywords, so a file that uses either as a name, attribute
+//! or keyword argument (`cast = 1`, `x.cast`, `f(isinstance = 1)`), or calls
+//! one with a type argument that is not a type expression
 //! (`isinstance(x, type(y))`; the type is the second argument of `isinstance`
 //! and the first of `cast`), fails here though AXL accepts it, and has to be
 //! rewritten or left out of the walk. Every `.axl` file under `crates/` is a
@@ -23,7 +19,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bazel_starlark::starlark_cst::{self, Features};
 use bazel_starlark::{Profile, parse_with, print, profiles};
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -51,7 +46,7 @@ fn round_trip(name: &str, text: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{name}: output differs at line {}; if buildifier v10.2.0 leaves the file \
+        "{name}: output differs at line {}; if buildifier v10.3.0 leaves the file \
          unchanged, it is a printer bug",
         first_difference(&out, text)
     ))
@@ -127,11 +122,9 @@ fn axl_files_round_trip() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// An annotated assignment is valid AXL, though buildtools 2eb4fccefb52's
-/// grammar rejects it.
+/// An annotated assignment round-trips.
 #[test]
 fn annotated_assignment_round_trips() {
     let src = "LIMIT: int = 3\n\ndef f(n: int = LIMIT) -> list[int]:\n    xs: list[int] = [n]\n    return xs\n";
     round_trip("x.axl", src).unwrap();
-    assert!(starlark_cst::parse_with("x.axl", src, Features::NONE).is_err());
 }

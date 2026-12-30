@@ -1,8 +1,8 @@
 cc_library(
     name = "c",
     srcs = [
-        ":c.cc",
         "d.cc",
+        ":c.cc",
     ],
     hdrs = [
         # do not sort

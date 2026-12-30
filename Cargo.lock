@@ -627,7 +627,6 @@ dependencies = [
 name = "bazel-starlark"
 version = "0.0.0-dev"
 dependencies = [
- "serde_json",
  "starlark-cst",
 ]
 

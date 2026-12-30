@@ -2,7 +2,6 @@
 name = "bazel-starlark"
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -18,11 +17,8 @@ starlark-cst = { path = "../starlark-cst" }
 trace = ["starlark-cst/trace"]
 
 [[example]]
-name = "corpus_features"
+name = "corpus_fingerprints"
 required-features = ["trace"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(orion_coverage)"] }
-
-[dev-dependencies]
-serde_json = "1.0"
