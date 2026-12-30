@@ -1563,6 +1563,12 @@ fn try_service(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Erro
         );
 
         quote! {
+            /// Response stream of a server-streaming call. Iterating it, or
+            /// polling it with `try_next()`, yields messages until the server
+            /// ends the stream. An error status from the server or a broken
+            /// connection also ends it: `done()` turns true and `error()`
+            /// returns that status, so a caller tells a cut-off stream from a
+            /// complete one by checking `error()` once iteration stops.
             #[derive(Debug, ::allocative::Allocative, ::starlark::values::NoSerialize,
                      ::starlark::values::ProvidesStaticType, ::starlark::values::Trace)]
             pub struct #stream_ident {
@@ -1570,6 +1576,35 @@ fn try_service(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Erro
                 rt: ::tokio::runtime::Handle,
                 #[allocative(skip)]
                 stream: ::std::cell::RefCell<::std::option::Option<::tonic::codec::Streaming<#resp>>>,
+                #[allocative(skip)]
+                error: ::std::cell::RefCell<::std::option::Option<::axl_types::grpc_status::GrpcStatus>>,
+            }
+
+            impl #stream_ident {
+                /// Turns one read's result into the message it carried, if
+                /// any, closing the stream at its end and recording the
+                /// status in `error` when it ended on one.
+                fn settle(
+                    &self,
+                    stream_opt: &mut ::std::option::Option<::tonic::codec::Streaming<#resp>>,
+                    result: ::std::result::Result<::std::option::Option<#resp>, ::tonic::Status>,
+                ) -> ::std::option::Option<#resp> {
+                    match result {
+                        Ok(Some(msg)) => Some(msg),
+                        Ok(None) => {
+                            *stream_opt = None;
+                            None
+                        }
+                        Err(status) => {
+                            *stream_opt = None;
+                            *self.error.borrow_mut() = Some(::axl_types::grpc_status::GrpcStatus::new(
+                                status.code() as i32,
+                                status.message(),
+                            ));
+                            None
+                        }
+                    }
+                }
             }
 
             impl ::std::fmt::Display for #stream_ident {
@@ -1586,8 +1621,10 @@ fn try_service(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Erro
 
             #[::starlark::starlark_module]
             fn #stream_methods_ident(registry: &mut ::starlark::environment::MethodsBuilder) {
-                /// Returns the next item from the stream without blocking.
-                /// Returns `None` if no data is available yet or stream is exhausted.
+                /// Returns the next message without blocking, or `None` when
+                /// none has arrived yet or the stream has ended. Use `done()`
+                /// to tell the two apart, and `error()` to tell an error
+                /// from a normal end.
                 fn try_next<'v>(this: ::starlark::values::Value<'v>) -> ::anyhow::Result<::starlark::values::none::NoneOr<#resp>> {
                     use ::starlark::values::ValueLike;
                     use ::starlark::StarlarkResultExt;
@@ -1596,29 +1633,35 @@ fn try_service(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Erro
                     let Some(stream) = stream_opt.as_mut() else {
                         return Ok(::starlark::values::none::NoneOr::None);
                     };
-                    match this.rt.block_on(::tokio::time::timeout(
+                    let Ok(result) = this.rt.block_on(::tokio::time::timeout(
                         ::std::time::Duration::ZERO,
                         stream.message(),
-                    )) {
-                        Err(_timeout) => Ok(::starlark::values::none::NoneOr::None),
-                        Ok(Ok(Some(msg))) => Ok(::starlark::values::none::NoneOr::Other(msg)),
-                        Ok(Ok(None)) => {
-                            *stream_opt = None;
-                            Ok(::starlark::values::none::NoneOr::None)
-                        }
-                        Ok(Err(_)) => {
-                            *stream_opt = None;
-                            Ok(::starlark::values::none::NoneOr::None)
-                        }
-                    }
+                    )) else {
+                        return Ok(::starlark::values::none::NoneOr::None);
+                    };
+                    Ok(::starlark::values::none::NoneOr::from_option(this.settle(&mut stream_opt, result)))
                 }
 
-                /// Returns `True` if the stream is exhausted.
+                /// Returns `True` once the stream has ended, normally or on
+                /// an error.
                 fn done<'v>(this: ::starlark::values::Value<'v>) -> ::anyhow::Result<bool> {
                     use ::starlark::values::ValueLike;
                     use ::starlark::StarlarkResultExt;
                     let this = this.downcast_ref_err::<#stream_ident>().into_anyhow_result()?;
                     Ok(this.stream.borrow().is_none())
+                }
+
+                /// Returns the `grpc.Status` (`code`, `message`) the stream
+                /// ended on: the server's error status, or `UNAVAILABLE`,
+                /// `UNKNOWN` and the like for a broken connection. Returns
+                /// `None` while the stream is open and after a normal end,
+                /// so check it once iteration stops before treating what
+                /// arrived as complete.
+                fn error<'v>(this: ::starlark::values::Value<'v>) -> ::anyhow::Result<::starlark::values::none::NoneOr<::axl_types::grpc_status::GrpcStatus>> {
+                    use ::starlark::values::ValueLike;
+                    use ::starlark::StarlarkResultExt;
+                    let this = this.downcast_ref_err::<#stream_ident>().into_anyhow_result()?;
+                    Ok(::starlark::values::none::NoneOr::from_option(this.error.borrow().clone()))
                 }
             }
 
@@ -1646,17 +1689,8 @@ fn try_service(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Erro
                     use ::starlark::values::AllocValue;
                     let mut stream_opt = self.stream.borrow_mut();
                     let stream = stream_opt.as_mut()?;
-                    match self.rt.block_on(stream.message()) {
-                        Ok(Some(msg)) => Some(msg.alloc_value(heap)),
-                        Ok(None) => {
-                            *stream_opt = None;
-                            None
-                        }
-                        Err(e) => {
-                            *stream_opt = None;
-                            panic!("stream error: {}", e);
-                        }
-                    }
+                    let result = self.rt.block_on(stream.message());
+                    self.settle(&mut stream_opt, result).map(|msg| msg.alloc_value(heap))
                 }
 
                 unsafe fn iter_stop(&self) {}
@@ -1779,6 +1813,7 @@ fn try_service(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Erro
                     Ok(#stream_ident {
                         rt,
                         stream: ::std::cell::RefCell::new(Some(stream)),
+                        error: ::std::cell::RefCell::new(None),
                     }.alloc_value(heap))
                 }
             }
@@ -2316,6 +2351,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                                 stream: ::std::cell::RefCell::new(
                                     ::core::option::Option::Some(inner),
                                 ),
+                                error: ::std::cell::RefCell::new(::core::option::Option::None),
                             });
                             let rpc_value = eval.heap().alloc(
                                 ::axl_runtime::engine::grpc::context::GrpcRpcContext::new(
@@ -2513,8 +2549,9 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     // Per-RPC `__<Name>ReqStream` types for client-streaming methods.
     // Each one wraps the incoming `tonic::Streaming<Req>` with a
     // Starlark iter impl that blocks on `Handle::block_on(stream.message())`
-    // for each call to `iter_next`. Mirrors the existing client-side
-    // stream wrapper emitted by `try_service`.
+    // for each call to `iter_next`, and an `error()` method for the status
+    // the stream ended on. Mirrors the client-side stream wrapper emitted
+    // by `try_service`.
     let req_stream_types = methods.iter().filter_map(|m| {
         if !m.request_streaming {
             return None;
@@ -2522,6 +2559,10 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         let req_ty = &m.request;
         let req_stream_ident = Ident::new(&format!("__{}ReqStream", m.name), m.name.span());
         let req_stream_starlark_type = format!("{}.req_stream", snake(m.name.to_string()),);
+        let req_stream_methods_ident = Ident::new(
+            &format!("__{}_req_stream_methods", snake(m.name.to_string())),
+            m.name.span(),
+        );
         Some(quote! {
             #[allow(non_camel_case_types, non_snake_case)]
             #[derive(
@@ -2537,6 +2578,10 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                 #[allocative(skip)]
                 pub stream: ::std::cell::RefCell<
                     ::core::option::Option<::tonic::Streaming<#req_ty>>
+                >,
+                #[allocative(skip)]
+                pub error: ::std::cell::RefCell<
+                    ::core::option::Option<::axl_runtime::engine::grpc::GrpcStatus>
                 >,
             }
 
@@ -2555,8 +2600,39 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                 }
             }
 
+            #[::starlark::starlark_module]
+            fn #req_stream_methods_ident(registry: &mut ::starlark::environment::MethodsBuilder) {
+                /// Returns the `grpc.Status` (`code`, `message`) the request
+                /// stream ended on: `CANCELLED` when the client went away,
+                /// `UNAVAILABLE`, `UNKNOWN` and the like for a broken
+                /// connection. Returns `None` while the stream is open and
+                /// after the client ended it normally, so check it once
+                /// iteration stops before treating what arrived as complete.
+                fn error<'v>(
+                    this: ::starlark::values::Value<'v>,
+                ) -> ::anyhow::Result<
+                    ::starlark::values::none::NoneOr<::axl_runtime::engine::grpc::GrpcStatus>
+                > {
+                    use ::starlark::values::ValueLike;
+                    use ::starlark::StarlarkResultExt;
+                    let this = this.downcast_ref_err::<#req_stream_ident>().into_anyhow_result()?;
+                    ::core::result::Result::Ok(::starlark::values::none::NoneOr::from_option(
+                        this.error.borrow().clone(),
+                    ))
+                }
+            }
+
             #[::starlark::values::starlark_value(type = #req_stream_starlark_type)]
             impl<'v> ::starlark::values::StarlarkValue<'v> for #req_stream_ident {
+                fn get_methods() -> ::core::option::Option<&'static ::starlark::environment::Methods> {
+                    static RES: ::starlark::environment::MethodsStatic =
+                        ::starlark::environment::MethodsStatic::new(
+                            stringify!(#req_stream_methods_ident),
+                            #req_stream_methods_ident,
+                        );
+                    ::core::option::Option::Some(RES.methods())
+                }
+
                 unsafe fn iterate(
                     &self,
                     me: ::starlark::values::Value<'v>,
@@ -2581,8 +2657,14 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                             *stream_opt = ::core::option::Option::None;
                             ::core::option::Option::None
                         }
-                        ::core::result::Result::Err(_) => {
+                        ::core::result::Result::Err(status) => {
                             *stream_opt = ::core::option::Option::None;
+                            *self.error.borrow_mut() = ::core::option::Option::Some(
+                                ::axl_runtime::engine::grpc::GrpcStatus::new(
+                                    status.code() as i32,
+                                    status.message(),
+                                ),
+                            );
                             ::core::option::Option::None
                         }
                     }

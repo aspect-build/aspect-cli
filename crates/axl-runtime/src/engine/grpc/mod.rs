@@ -12,6 +12,13 @@
 //! - `grpc.Code.<NAME>` — canonical codes, defined as a struct in `grpc.axl`.
 //! - Handler arg: `rpc` (`abort`, `cancelled`).
 //! - Handler arg for server-streaming: `stream` (`push`, `complete`, `cancelled`).
+//! - Handler arg for client-streaming: `req_stream`, iterable, with `error()`.
+//!
+//! A stream read from the other side (a client's response stream from a
+//! server-streaming call, a handler's `req_stream`) ends iteration on an
+//! error status or a broken connection rather than raising. `error()` then
+//! returns that `grpc.Status`, and is `None` after a normal end, so a reader
+//! checks it before treating what arrived as complete.
 
 use std::fmt;
 
