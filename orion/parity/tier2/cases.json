@@ -7974,22 +7974,14 @@
           "mutation": "noop",
           "input": "cbf29ce484222325",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/regenerate",
           "mutation": "regenerate",
           "input": "0b7fb1817fbcca60",
           "expected": "baselines/eat-pray-ai-yutu/regenerate.patch",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/channel/BUILD.bazel",
@@ -7997,11 +7989,7 @@
           "path": "cmd/channel/BUILD.bazel",
           "input": "69720cb0fe314612",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/comment/BUILD.bazel",
@@ -8009,11 +7997,7 @@
           "path": "cmd/comment/BUILD.bazel",
           "input": "a7406a134152fbe1",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/liveChatBan/BUILD.bazel",
@@ -8021,11 +8005,7 @@
           "path": "cmd/liveChatBan/BUILD.bazel",
           "input": "1eda757d60527c35",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/videoCategory/BUILD.bazel",
@@ -8033,11 +8013,7 @@
           "path": "cmd/videoCategory/BUILD.bazel",
           "input": "07164721924a7e39",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/commentThread/BUILD.bazel",
@@ -8045,11 +8021,7 @@
           "path": "pkg/commentThread/BUILD.bazel",
           "input": "0a23592041b7825e",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/membershipsLevel/BUILD.bazel",
@@ -8057,11 +8029,7 @@
           "path": "pkg/membershipsLevel/BUILD.bazel",
           "input": "2a8449f693da82b4",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/search/BUILD.bazel",
@@ -8069,11 +8037,7 @@
           "path": "pkg/search/BUILD.bazel",
           "input": "6d92ededed24e663",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/superChatEvent/BUILD.bazel",
@@ -8081,11 +8045,7 @@
           "path": "pkg/superChatEvent/BUILD.bazel",
           "input": "e5e74df11343c16a",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/cmd/activity/BUILD.bazel",
@@ -8093,11 +8053,7 @@
           "path": "cmd/activity/BUILD.bazel",
           "input": "1c01b6ebdf06e98d",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/cmd/i18nRegion/BUILD.bazel",
@@ -8105,11 +8061,7 @@
           "path": "cmd/i18nRegion/BUILD.bazel",
           "input": "84dfbb18351d32b6",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/cmd/member/BUILD.bazel",
@@ -8117,11 +8069,7 @@
           "path": "cmd/member/BUILD.bazel",
           "input": "0af4a01084a14d94",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/BUILD.bazel",
@@ -8129,11 +8077,7 @@
           "path": "pkg/BUILD.bazel",
           "input": "8c5a66920bd0d622",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/agent/BUILD.bazel",
@@ -8141,11 +8085,7 @@
           "path": "pkg/agent/BUILD.bazel",
           "input": "8b75acd2d1039818",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/common/BUILD.bazel",
@@ -8153,11 +8093,7 @@
           "path": "pkg/common/BUILD.bazel",
           "input": "d3c80ad70e6b5614",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/liveChatBan/BUILD.bazel",
@@ -8165,11 +8101,7 @@
           "path": "pkg/liveChatBan/BUILD.bazel",
           "input": "0b52b7a4b320ac4c",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/superChatEvent/BUILD.bazel",
@@ -8177,11 +8109,7 @@
           "path": "pkg/superChatEvent/BUILD.bazel",
           "input": "a62958cea22090fe",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/BUILD.bazel",
@@ -8189,11 +8117,7 @@
           "path": "cmd/BUILD.bazel",
           "input": "70e2157a406f387f",
           "expected": "baselines/eat-pray-ai-yutu/remove-build-file/cmd/BUILD.bazel.patch",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/activity/BUILD.bazel",
@@ -8201,11 +8125,7 @@
           "path": "cmd/activity/BUILD.bazel",
           "input": "4aa407719886592d",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/channel/BUILD.bazel",
@@ -8213,11 +8133,7 @@
           "path": "cmd/channel/BUILD.bazel",
           "input": "83987103c740944b",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/playlistImage/BUILD.bazel",
@@ -8225,11 +8141,7 @@
           "path": "cmd/playlistImage/BUILD.bazel",
           "input": "0beebd30010936e3",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/videoTrainability/BUILD.bazel",
@@ -8237,11 +8149,7 @@
           "path": "cmd/videoTrainability/BUILD.bazel",
           "input": "78c1da2f1b7c1567",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/pkg/i18nRegion/BUILD.bazel",
@@ -8249,11 +8157,7 @@
           "path": "pkg/i18nRegion/BUILD.bazel",
           "input": "44ecc680e3862104",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/pkg/liveChatModerator/BUILD.bazel",
@@ -8261,11 +8165,7 @@
           "path": "pkg/liveChatModerator/BUILD.bazel",
           "input": "6e1d3aaa7db97f21",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/pkg/videoAbuseReportReason/BUILD.bazel",
@@ -8273,11 +8173,7 @@
           "path": "pkg/videoAbuseReportReason/BUILD.bazel",
           "input": "e1c4d344f9235d8f",
           "expected": "checked-in",
-          "stderr_diagnostics": [],
-          "stderr_unread": [
-            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
-            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
-          ]
+          "stderr_diagnostics": []
         }
       ]
     },
@@ -9720,7 +9616,7 @@
           "id": "hermeticbuild-hermetic-llvm/noop",
           "mutation": "noop",
           "input": "cbf29ce484222325",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/noop.patch",
           "stderr_diagnostics": []
         },
         {
@@ -9735,7 +9631,7 @@
           "mutation": "blank-attributes",
           "path": "3rd_party/llvm-project/x.x/compiler-rt/BUILD.bazel",
           "input": "13efcb36a2fc9c27",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/blank-attributes/3rd_party/llvm-project/x.x/compiler-rt/BUILD.bazel.patch",
           "stderr_diagnostics": []
         },
         {
@@ -9743,7 +9639,7 @@
           "mutation": "blank-attributes",
           "path": "constraints/windows/abi/BUILD.bazel",
           "input": "c1f1b5c5e3da90e4",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/blank-attributes/constraints/windows/abi/BUILD.bazel.patch",
           "stderr_diagnostics": []
         },
         {
@@ -9751,7 +9647,7 @@
           "mutation": "blank-attributes",
           "path": "kernel/extension/BUILD.bazel",
           "input": "7ec28172f0926b70",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/blank-attributes/kernel/extension/BUILD.bazel.patch",
           "stderr_diagnostics": []
         },
         {
@@ -9759,7 +9655,7 @@
           "mutation": "blank-attributes",
           "path": "runtimes/wasi/tools/BUILD.bazel",
           "input": "215b0426b33b7b0a",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/blank-attributes/runtimes/wasi/tools/BUILD.bazel.patch",
           "stderr_diagnostics": []
         },
         {
@@ -9767,7 +9663,7 @@
           "mutation": "blank-attributes",
           "path": "toolchain/BUILD.bazel",
           "input": "8e75f8f0b4616707",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/blank-attributes/toolchain/BUILD.bazel.patch",
           "stderr_diagnostics": []
         },
         {
@@ -9815,7 +9711,7 @@
           "mutation": "remove-build-file",
           "path": "3rd_party/macos_sdk/BUILD.bazel",
           "input": "c0b6bb424aedfa60",
-          "expected": "checked-in",
+          "expected": "baselines/hermeticbuild-hermetic-llvm/remove-build-file/3rd_party/macos_sdk/BUILD.bazel.patch",
           "stderr_diagnostics": []
         },
         {

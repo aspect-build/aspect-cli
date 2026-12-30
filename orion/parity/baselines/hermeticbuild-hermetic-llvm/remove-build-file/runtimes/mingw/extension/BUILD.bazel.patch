@@ -1,3 +1,127 @@
+--- a/runtimes/mingw/BUILD.bazel
++++ b/runtimes/mingw/BUILD.bazel
+@@ -43,15 +43,15 @@
+         "@platforms//cpu:aarch64": ["@mingw//:mingw32_crt_aarch64_srcs"],
+     }),
+     copts = MINGW_CRT_COMMON_COPTS,
++    textual_hdrs = [
++        "@mingw//:mingw32_crt_textual_hdrs",
++    ],
++    visibility = ["//visibility:public"],
+     # TODO(zbarsky): `includes = ["include"]` instead of mingw_Crt_headers?
+     implementation_deps = [
+         "@mingw//:mingw_crt_headers",
+         "@mingw//:mingw_headers",
+     ],
+-    textual_hdrs = [
+-        "@mingw//:mingw32_crt_textual_hdrs",
+-    ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ cc_runtime_stage0_library(
+@@ -63,14 +63,14 @@
+     copts = MINGW_CRT_COMMON_COPTS + [
+         "-Wno-attribute-warning",
+     ],
+-    implementation_deps = [
+-        "@mingw//:mingw_crt_headers",
+-        "@mingw//:mingw_headers",
+-    ],
+     textual_hdrs = select({
+         "@platforms//cpu:x86_64": ["@mingw//:mingwex_crt_x86_64_textual_hdrs"],
+         "@platforms//cpu:aarch64": ["@mingw//:mingwex_crt_aarch64_textual_hdrs"],
+     }),
++    implementation_deps = [
++        "@mingw//:mingw_crt_headers",
++        "@mingw//:mingw_headers",
++    ],
+ )
+ 
+ cc_runtime_stage0_library(
+@@ -183,11 +183,11 @@
+     copts = MINGW_CRT_COMMON_COPTS + [
+         "-D__LIBMSVCRT__",
+     ],
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@mingw//:mingw_crt_headers",
+         "@mingw//:mingw_headers",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ cc_runtime_stage0_library(
+@@ -204,11 +204,11 @@
+         "-D__LIBMSVCRT__",
+         "-D__LIBMSVCRT_OS__",
+     ],
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@mingw//:mingw_crt_headers",
+         "@mingw//:mingw_headers",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ cc_runtime_stage0_library(
+@@ -398,10 +398,10 @@
+     srcs = ["@mingw//:mingw-w64-crt/crt/CRT_fp8.c"],
+     out = "CRT_fp8.o",
+     copts = MINGW_CRT_OBJECT_COPTS,
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@mingw//:mingw_headers",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ crt_object(
+@@ -428,11 +428,11 @@
+     srcs = ["@mingw//:mingw-w64-crt/crt/crtexe.c"],
+     out = "crt2.o",
+     copts = MINGW_CRT_OBJECT_COPTS,
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@mingw//:mingw_crt_headers",
+         "@mingw//:mingw_headers",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ crt_object(
+@@ -440,14 +440,14 @@
+     srcs = ["@mingw//:mingw-w64-crt/crt/ucrtexe.c"],
+     out = "crt2u.o",
+     copts = MINGW_CRT_OBJECT_COPTS,
+-    implementation_deps = [
+-        "@mingw//:mingw_crt_headers",
+-        "@mingw//:mingw_headers",
+-    ],
+     textual_hdrs = [
+         "@mingw//:mingw-w64-crt/crt/crtexe.c",
+     ],
+     visibility = ["//visibility:public"],
++    implementation_deps = [
++        "@mingw//:mingw_crt_headers",
++        "@mingw//:mingw_headers",
++    ],
+ )
+ 
+ crt_object(
+@@ -455,11 +455,11 @@
+     srcs = ["@mingw//:mingw-w64-crt/crt/crtdll.c"],
+     out = "dllcrt2.o",
+     copts = MINGW_CRT_OBJECT_COPTS,
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@mingw//:mingw_crt_headers",
+         "@mingw//:mingw_headers",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ bzl_library(
 --- a/runtimes/mingw/extension/BUILD.bazel
 +++ b/runtimes/mingw/extension/BUILD.bazel
 @@ -6,8 +6,6 @@
@@ -9,3 +133,86 @@
 -        "@bazel_tools//tools/build_defs/repo:utils.bzl",
      ],
  )
+--- a/runtimes/musl/BUILD.bazel
++++ b/runtimes/musl/BUILD.bazel
+@@ -68,14 +68,14 @@
+         "@musl_libc//:compile_hdrs",
+     ],
+     copts = CFLAGS_ALL + ["-nostdlib"],
+-    implementation_deps = [
+-        "@musl_libc//:musl_internal_headers",
+-        "@musl_libc//:musl_libc_headers_for_musl",
+-    ],
+     # passing all files as textual_hdrs since arch specific .c can #include
+     # their generic .c counterpart.
+     textual_hdrs = ["@musl_libc//:compile_srcs"],
+     visibility = ["//visibility:public"],
++    implementation_deps = [
++        "@musl_libc//:musl_internal_headers",
++        "@musl_libc//:musl_libc_headers_for_musl",
++    ],
+ )
+ 
+ cc_runtime_stage0_static_library(
+@@ -94,13 +94,13 @@
+         "-nostdlib",
+         "-fPIC",
+     ],
++    # passing all files as textual_hdrs since arch specific .c can #include
++    # their generic .c counterpart.
++    textual_hdrs = ["@musl_libc//:compile_srcs"],
+     implementation_deps = [
+         "@musl_libc//:musl_internal_headers",
+         "@musl_libc//:musl_libc_headers_for_musl",
+     ],
+-    # passing all files as textual_hdrs since arch specific .c can #include
+-    # their generic .c counterpart.
+-    textual_hdrs = ["@musl_libc//:compile_srcs"],
+ )
+ 
+ cc_runtime_stage0_shared_library(
+@@ -122,11 +122,11 @@
+     name = "musl_crt1",
+     srcs = ["@musl_libc//:crt/crt1.c"],
+     copts = CFLAGS_ALL + ["-DCRT"] + CFLAGS_NOSSP + ["-fno-addrsig"],
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@musl_libc//:musl_internal_headers",
+         "@musl_libc//:musl_libc_headers_for_musl",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ cc_library(
+@@ -136,11 +136,11 @@
+         "-fPIC",
+         "-fno-addrsig",
+     ],
++    visibility = ["//visibility:public"],
+     implementation_deps = [
+         "@musl_libc//:musl_internal_headers",
+         "@musl_libc//:musl_libc_headers_for_musl",
+     ],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ cc_library(
+@@ -150,14 +150,14 @@
+         "-fPIC",
+         "-fno-addrsig",
+     ],
+-    implementation_deps = [
+-        "@musl_libc//:musl_internal_headers",
+-        "@musl_libc//:musl_libc_headers_for_musl",
+-    ],
+     textual_hdrs = [
+         "@musl_libc//:crt/crt1.c",
+     ],
+     visibility = ["//visibility:public"],
++    implementation_deps = [
++        "@musl_libc//:musl_internal_headers",
++        "@musl_libc//:musl_libc_headers_for_musl",
++    ],
+ )
+ 
+ cc_stage0_object(
