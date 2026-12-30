@@ -1076,11 +1076,11 @@ fn every_task_keeps_a_history_unless_it_declines() {
     }
 }
 
-/// The caller's own binary execution log, beside a hook: Bazel takes one log
-/// format, so the CLI adds no compact one for the hook (which then gets no
-/// entries) rather than have Bazel refuse the build.
+/// The caller's own binary execution log, beside a hook: the CLI takes it off
+/// Bazel's command line, has Bazel write the compact log the hook reads, and
+/// writes the binary one from it.
 #[test]
-fn a_callers_binary_log_beside_a_hook_adds_no_compact_one() {
+fn a_callers_binary_log_beside_a_hook_is_written_from_the_compact_one() {
     let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
     let binary = case.dir.path().join("own.binlog");
     let flag = format!("--execution_log_binary_file={}", binary.display());
@@ -1093,8 +1093,41 @@ fn a_callers_binary_log_beside_a_hook_adds_no_compact_one() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let argv = case.bazel_argv();
+    let given = argv
+        .iter()
+        .position(|a| a == &flag)
+        .expect("the caller's flag");
     assert!(
-        case.bazel_argv().iter().any(|a| a == &flag),
+        argv[given..]
+            .iter()
+            .any(|a| a == "--execution_log_binary_file="),
+        "turned off after the caller's: {argv:?}"
+    );
+    assert_eq!(case.execution_log_paths().len(), 1, "a compact log");
+    assert!(binary.is_file(), "the binary log is written");
+}
+
+/// The caller's own binary execution log, left to Bazel (Bazel 10's bare
+/// flag), beside a hook: Bazel takes one log format, so the CLI adds no
+/// compact one for the hook (which then gets no entries) rather than have
+/// Bazel refuse the build.
+#[test]
+fn a_callers_binary_log_left_to_bazel_beside_a_hook_adds_no_compact_one() {
+    let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
+    let flag = "--execution_log_binary_file";
+    let output = case
+        .command(&["build", "//...", flag])
+        .env("BASIL_RELEASE", "10.0.0")
+        .output()
+        .expect("running the CLI");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        case.bazel_argv().iter().any(|a| a == flag),
         "the caller's flag reaches Bazel"
     );
     assert_eq!(
@@ -1109,21 +1142,21 @@ fn a_callers_binary_log_beside_a_hook_adds_no_compact_one() {
     );
 }
 
-/// A task's own iterator beside the caller's binary log ends with no
+/// A task's own iterator beside a binary log left to Bazel ends with no
 /// entries, and the CLI says why, once.
 #[test]
-fn a_tasks_own_iterator_beside_a_callers_binary_log_is_told() {
+fn a_tasks_own_iterator_beside_a_binary_log_left_to_bazel_is_told() {
     let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
-    let binary = case.dir.path().join("own.binlog");
     std::fs::write(
         case.dir.path().join(".aspect/own.axl"),
-        format!(
-            "def _impl(ctx):\n    it = bazel.execution_log.iterator()\n    b = ctx.bazel.build(\"//...\", flags = [\"--execution_log_binary_file={}\"], execution_log = [it])\n    n = 0\n    for _ in it:\n        n += 1\n    b.wait()\n    print(\"ENTRIES %d\" % n)\n    return 0\n\nown = task(implementation = _impl, summary = \"x\")\n",
-            binary.display()
-        ),
+        "def _impl(ctx):\n    it = bazel.execution_log.iterator()\n    b = ctx.bazel.build(\"//...\", flags = [\"--execution_log_binary_file\"], execution_log = [it])\n    n = 0\n    for _ in it:\n        n += 1\n    b.wait()\n    print(\"ENTRIES %d\" % n)\n    return 0\n\nown = task(implementation = _impl, summary = \"x\")\n",
     )
     .expect("own.axl");
-    let output = case.command(&["own"]).output().expect("running the CLI");
+    let output = case
+        .command(&["own"])
+        .env("BASIL_RELEASE", "10.0.0")
+        .output()
+        .expect("running the CLI");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("ENTRIES 0"), "{stderr}");
