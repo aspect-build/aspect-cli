@@ -2,6 +2,7 @@
 (`runset_start.axl`) and the parts of `readiness.axl` that need no server."""
 
 load("@aspect//runset.axl", "RunTrait", "command_ready", "http_ready", "is_runset_name", "run_command", "run_target", "runset", "tcp_ready")
+load("@std//time.axl", "monotonic", "sleep")
 load("./readiness.axl", "readiness")
 load("./runset_start.axl", "runset_start")
 
@@ -179,6 +180,27 @@ def _test_exits_before_ready(_ctx):
     _eq("a once member that exits non-zero failed", [(e.kind, e.detail, e.code) for e in start.exited("//m", 2)], [("failed", "exited with code 2", 2)])
     _eq("an exit after ready says nothing", start.exited("//api", 1), [])
 
+def _test_a_running_check_is_asked_again(_ctx):
+    """A check that is still running answers None: no event, and it is asked
+    again on the next `advance`, however soon. Without --watch the member
+    fails once its timeout has passed with the check still running; under
+    --watch it waits on."""
+    for watching in [False, True]:
+        clock = _clock()
+        start = runset_start.new([run_command("db", ["db"], ready = command_ready(["check"], timeout_ms = 1000))], clock.now, watching = watching)
+        start.advance(_no_checks)
+        start.started("db")
+        checks = _checks({"db": [None, None, None]})
+        _eq("nothing while it runs (watching %s)" % watching, start.advance(checks.check), [])
+        _eq("asked again at once (watching %s)" % watching, start.advance(checks.check), [])
+        _eq("asked each time (watching %s)" % watching, checks.calls, ["db", "db"])
+        clock.tick(1.0)
+        events = [(e.kind, e.detail) for e in start.advance(checks.check)]
+        if watching:
+            _eq("under --watch it waits on", events, [])
+        else:
+            _eq("the timeout fails it", events, [("failed", "not ready after 1000ms: its check is still running")])
+
 def _test_restart_checks_again_until_ready(_ctx):
     """Under --watch a member that failed starts again and is checked again;
     one already ready stays ready."""
@@ -216,12 +238,37 @@ def _test_status_code(_ctx):
     _eq("not HTTP", readiness.status_code(bytes("SSH-2.0-OpenSSH")), None)
     _eq("too short", readiness.status_code(bytes("HTTP/1.1 2")), None)
 
+def _settle(checks, check):
+    """`checks.probe(...)` of `check`, asked until it answers, for at most
+    five seconds."""
+    for _ in range(500):
+        result = checks.probe("m", check)
+        if result != None:
+            return result
+        sleep(10)
+    fail("%r did not answer within five seconds" % check.command)
+
 def _test_command_check(ctx):
-    _eq("a command that exits 0", readiness.probe(ctx, command_ready(["true"]), "/"), (True, ""))
-    ok, detail = readiness.probe(ctx, command_ready(["false"]), "/")
-    _eq("a command that exits 1", (ok, detail), (False, "`false` exited with code 1"))
-    ok, detail = readiness.probe(ctx, command_ready(["sleep", "5"], interval_ms = 100, timeout_ms = 100), "/")
-    _eq("a command that runs too long", (ok, detail), (False, "`sleep 5` ran longer than 100ms"))
+    checks = readiness.new(ctx, "/")
+    _eq("a command that exits 0", _settle(checks, command_ready(["true"])), (True, ""))
+    _eq("a command that exits 1", _settle(checks, command_ready(["false"])), (False, "`false` exited with code 1"))
+
+def _test_command_check_runs_in_the_background(ctx):
+    """A check command does not hold up the start loop: asking starts it, or
+    polls it, and answers None at once while it runs. Once it has run its
+    `timeout_ms` it is stopped and fails; `stop` stops one still running."""
+    clock = _clock()
+    checks = readiness.new(ctx, "/", clock = clock.now)
+    check = command_ready(["sleep", "30"], interval_ms = 100, timeout_ms = 2000)
+    began = monotonic()
+    _eq("started", checks.probe("m", check), None)
+    _eq("still running", checks.probe("m", check), None)
+    _eq("answered at once", monotonic() - began < 2.0, True)
+    clock.tick(2.0)
+    _eq("stopped at its timeout", checks.probe("m", check), (False, "`sleep 30` ran longer than 2000ms"))
+    _eq("then started anew", checks.probe("m", check), None)
+    checks.stop()
+    _eq("stop ends it", monotonic() - began < 10.0, True)
 
 def _test_program(ctx):
     _eq("a name on PATH", readiness.program(ctx.std, "sh", "/") != None, True)
@@ -232,12 +279,12 @@ def _test_program(ctx):
     plain = ctx.std.fs.mkdtemp(prefix = "runset-test-") + "/plain"
     ctx.std.fs.write(plain, "not a program")
     _eq("a file without the execute bit", readiness.program(ctx.std, plain, "/"), None)
-    ok, detail = readiness.probe(ctx, command_ready(["no-such-program-for-aspect-run"]), "/")
-    _eq("a check whose program is missing", (ok, detail), (False, "`no-such-program-for-aspect-run` is not an executable on PATH"))
+    checks = readiness.new(ctx, "/")
+    _eq("a check whose program is missing", checks.probe("m", command_ready(["no-such-program-for-aspect-run"])), (False, "`no-such-program-for-aspect-run` is not an executable on PATH"))
     bad = ctx.std.fs.mkdtemp(prefix = "runset-test-") + "/bad.sh"
     ctx.std.fs.write(bad, "#!/no/such/interpreter\n")
     ctx.std.process.command("chmod").args(["+x", bad]).spawn().wait()
-    ok, detail = readiness.probe(ctx, command_ready([bad]), "/")
+    ok, detail = checks.probe("m", command_ready([bad]))
     _eq("a check that cannot start fails", ok, False)
     _eq("and says why", detail.startswith("`%s` could not start: " % bad), True)
     _eq("with a hint", detail.endswith("; if it is a script, check its `#!` line"), True)
@@ -246,9 +293,10 @@ def _test_program(ctx):
 def _test_tcp_check(ctx):
     listener = ctx.std.net.tcp.listen("127.0.0.1:0")
     port = int(listener.local_addr().rpartition(":")[2])
-    _eq("a listening port", readiness.probe(ctx, tcp_ready(port, host = "127.0.0.1"), "/"), (True, ""))
+    checks = readiness.new(ctx, "/")
+    _eq("a listening port", checks.probe("m", tcp_ready(port, host = "127.0.0.1")), (True, ""))
     listener.close()
-    ok, _ = readiness.probe(ctx, tcp_ready(port, host = "127.0.0.1"), "/")
+    ok, _ = checks.probe("m", tcp_ready(port, host = "127.0.0.1"))
     _eq("a closed port", ok, False)
 
 _UNIT_TESTS = [
@@ -262,10 +310,12 @@ _UNIT_TESTS = [
     _test_check_times_out,
     _test_watch_keeps_checking_after_a_timeout,
     _test_exits_before_ready,
+    _test_a_running_check_is_asked_again,
     _test_restart_checks_again_until_ready,
     _test_http_target,
     _test_status_code,
     _test_command_check,
+    _test_command_check_runs_in_the_background,
     _test_program,
     _test_tcp_check,
 ]

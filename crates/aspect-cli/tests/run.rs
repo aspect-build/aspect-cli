@@ -1353,6 +1353,29 @@ fn run_cancelled_runset_ends_with_130_whatever_its_members_exit_with() {
     assert!(stderr.contains("Cancelled"), "{stderr}");
 }
 
+/// A check command runs beside the start loop, not in it: while a member's
+/// check is still running, another member's failure stops the runset at
+/// once, and the check is stopped with it.
+#[test]
+fn run_stops_a_runset_while_a_check_command_runs() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["sh", "-c", "exec sleep 120"], ready = command_ready(["sh", "-c", "echo $$ > \"$RUN_LOG.check\"; exec sleep 30"])),
+    run_command("worker", ["sh", "-c", "sleep 1; exit 3"]),
+    run_target("//:t", after = ["db"]),
+)"#,
+    );
+    let started = std::time::Instant::now();
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("worker exited with code 3"), "{stderr}");
+    // Well before the check's 30 seconds end.
+    assert!(started.elapsed().as_secs() < 20, "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+    let check = std::fs::read_to_string(ws.state().join("runs.log.check")).expect("the check ran");
+    assert!(!is_running(check.trim()), "the check was stopped: {stderr}");
+}
+
 /// A command member that passes the executable check but cannot start (a
 /// bad `#!` line) ends the runset with exit 1 and says why, rather than a
 /// traceback.

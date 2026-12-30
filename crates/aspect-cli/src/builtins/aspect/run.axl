@@ -292,6 +292,8 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
     watched = [_watched_target(ctx, ph, ws, m, label, spawn_cwd, start) for m in members if m.target]
     watched_by_name = {w.member.name: w for w in watched}
     root = ctx.std.env.bazel_root_dir()
+    checks = readiness.new(ctx, root)
+    ctx.defer(checks.stop)
 
     # Command members, by name, once started, and those that exited.
     commands = {}
@@ -403,7 +405,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
                 exited_commands[name] = True
                 exited(name, exit_code_of(status))
         if not ctx.cancellation.root.cancelled:
-            handle(start.advance(lambda m: readiness.probe(ctx, m.ready, root)))
+            handle(start.advance(lambda m: checks.probe(m.name, m.ready)))
 
     # Boxed so on_batch can mutate it; each rebuild needs a distinct phase name.
     cycle = [0]
@@ -626,6 +628,8 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
     by_name = {m.name: m for m in members}
     start = runset_start.new(members, monotonic)
     root = ctx.std.env.bazel_root_dir()
+    checks = readiness.new(ctx, root)
+    ctx.defer(checks.stop)
     children = {}
     codes = {}
     failure = [None]
@@ -682,7 +686,7 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
             if code != 0:
                 fail_with(code, "%s exited with code %d" % (name, code))
         if failure[0] == None and not ctx.cancellation.root.cancelled:
-            handle(start.advance(lambda m: readiness.probe(ctx, m.ready, root)))
+            handle(start.advance(lambda m: checks.probe(m.name, m.ready)))
         running = [child for name, child in children.items() if name not in codes]
         if failure[0] != None:
             for child in running:

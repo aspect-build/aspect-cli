@@ -1,15 +1,14 @@
-"""A runset member's `ready` check, run once (see `@aspect//runset.axl`).
+"""Runset members' `ready` checks (see `@aspect//runset.axl`).
 
-Every check is bounded, since the start order waits on it: a connection or
-read gets at most `_PROBE_MS`, and a command at most its check's
-`timeout_ms`."""
+The start loop runs them between its polls of the members, so no check may
+hold it up for long: a TCP or HTTP check runs to its end, its connection
+and each read getting at most `_PROBE_MS`, while a check command runs in
+the background, polled each time its check is due, and is stopped once it
+has run its check's `timeout_ms`."""
 
-load("@std//time.axl", "sleep")
+load("@std//time.axl", "monotonic")
 
 _PROBE_MS = 1000
-
-# How often a check command is polled for its exit.
-_COMMAND_POLL_MS = 20
 
 def _ascii_digits(text: str) -> bool:
     """Whether `text` is one or more of `0`-`9`; `isdigit` takes other
@@ -111,49 +110,75 @@ def _not_found(word: str) -> str:
         return "`%s` is not an executable on PATH" % word
     return "`%s` is not an executable file (a relative path starts at the workspace root)" % word
 
-def _command(ctx: TaskContext, check, cwd: str) -> tuple:
-    program = _program(ctx.std, check.command[0], cwd)
-    if program == None:
-        return False, _not_found(check.command[0])
+def _new(ctx: TaskContext, root: str, clock = monotonic) -> struct:
+    """The `ready` checks of one run, check commands run from `root`.
 
-    # In its own process group, so that stopping it on a timeout stops what
-    # it started too. A program found can still fail to execute (a bad `#!`
-    # line), which fails the check rather than the run.
-    # A failed spawn raises an untyped error: only `spawn` is inside the
-    # catch, so nothing else is caught with it.
-    command = ctx.std.process.command(program).args(check.command[1:]).current_dir(cwd).process_group(0).stdin("null").stdout("null").stderr("null")
-    err, child = catch(command.spawn)
-    if err != None:
-        return False, _spawn_error(check.command[0], err)
-    for _ in range(check.timeout_ms // _COMMAND_POLL_MS + 1):
-        if ctx.cancellation.root.cancelled:
-            break
-        status = child.try_wait()
+    `probe(name, check)` runs the member `name`'s `check` (a `ReadyCheck`)
+    and returns `(ok, detail)`, `detail` saying why it did not pass; for a
+    check command, it starts the command and returns None while that runs,
+    to be asked again. A command that runs `timeout_ms` (by `clock`, in
+    seconds) is stopped and fails its check, as does one that cannot start
+    (a bad `#!` line). `stop()` stops every check command still running,
+    and waits for it."""
+    running = {}
+    stopping = []
+
+    def command(name, check):
+        run = running.get(name)
+        if run == None:
+            program = _program(ctx.std, check.command[0], root)
+            if program == None:
+                return False, _not_found(check.command[0])
+
+            # In its own process group, so that stopping it stops what it
+            # started too. A failed spawn raises an untyped error: only
+            # `spawn` is inside the catch, so nothing else is caught with it.
+            spawn = ctx.std.process.command(program).args(check.command[1:]).current_dir(root).process_group(0).stdin("null").stdout("null").stderr("null").spawn
+            err, child = catch(spawn)
+            if err != None:
+                return False, _spawn_error(check.command[0], err)
+            run = struct(child = child, deadline = clock() + check.timeout_ms / 1000.0)
+            running[name] = run
+        status = run.child.try_wait()
         if status != None:
+            running.pop(name)
             if status.code == 0:
                 return True, ""
             return False, "`%s` exited with code %s" % (" ".join(check.command), status.code)
-        sleep(_COMMAND_POLL_MS)
-    child.cancellation.cancel()
-    child.wait()
-    if ctx.cancellation.root.cancelled:
-        return False, "cancelled"
-    return False, "`%s` ran longer than %dms" % (" ".join(check.command), check.timeout_ms)
+        if clock() < run.deadline:
+            return None
+        running.pop(name)
+        run.child.cancellation.cancel()
+        stopping.append(run.child)
+        return False, "`%s` ran longer than %dms" % (" ".join(check.command), check.timeout_ms)
 
-def _probe(ctx: TaskContext, check, cwd: str) -> tuple:
-    """Run `check` (a `ReadyCheck`) once, a command from `cwd`. Returns
-    `(ok, detail)`, `detail` saying why it did not pass."""
-    if check.kind == "tcp":
-        return _tcp(ctx, check)
-    if check.kind == "http":
-        return _http(ctx, check)
-    return _command(ctx, check, cwd)
+    def probe(name: str, check) -> tuple | None:
+        # Reaps the commands stopped on a timeout once they have ended.
+        still_stopping = [child for child in stopping if child.try_wait() == None]
+        stopping.clear()
+        stopping.extend(still_stopping)
+        if check.kind == "tcp":
+            return _tcp(ctx, check)
+        if check.kind == "http":
+            return _http(ctx, check)
+        return command(name, check)
+
+    def stop() -> None:
+        children = [run.child for run in running.values()] + stopping
+        running.clear()
+        stopping.clear()
+        for child in children:
+            child.cancellation.cancel()
+        for child in children:
+            child.wait()
+
+    return struct(probe = probe, stop = stop)
 
 readiness = namespace(
     http_target = _http_target,
+    new = _new,
     not_found = _not_found,
-    spawn_error = _spawn_error,
-    probe = _probe,
     program = _program,
+    spawn_error = _spawn_error,
     status_code = _status_code,
 )

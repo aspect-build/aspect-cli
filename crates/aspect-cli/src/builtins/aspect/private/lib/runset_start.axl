@@ -3,8 +3,9 @@ each is ready (see `@aspect//runset.axl`).
 
 The scheduler starts nothing itself. The caller starts the members it hands
 back, says when each started and exited, and runs `advance` every tick with
-a function that runs a member's `ready` check. That keeps it the same with
-and without `--watch`, and testable with a fake clock and fake checks."""
+a function that runs a member's `ready` check, or says it is still running.
+That keeps it the same with and without `--watch`, and testable with a fake
+clock and fake checks."""
 
 _WAITING = "waiting"
 _RELEASED = "released"
@@ -34,13 +35,13 @@ def _new(members: list, clock, watching = False) -> struct:
     `ready` check and is not `once`; a `once` member when it exits 0; another
     when its `ready` check passes. It fails when it exits before it is ready
     (a `once` member with a code other than 0), or when its check has not
-    passed `timeout_ms` after it started. With `watching` (under `--watch`)
-    a timeout is reported once, as a `waiting` event, and the member stays
-    starting, its check still running, since nothing would restart a member
-    a rebuild leaves alone. A member that starts again (under `--watch`,
-    after a rebuild) is checked again unless it is already ready; once
-    ready, a member stays ready, so that what waited for it keeps
-    running."""
+    passed `timeout_ms` after it started, a check command still running
+    then included. With `watching` (under `--watch`) a timeout is reported
+    once, as a `waiting` event, and the member stays starting, its check
+    still running, since nothing would restart a member a rebuild leaves
+    alone. A member that starts again (under `--watch`, after a rebuild) is
+    checked again unless it is already ready; once ready, a member stays
+    ready, so that what waited for it keeps running."""
     by_name = {m.name: m for m in members}
     state = {
         m.name: {"phase": _WAITING, "started_at": 0.0, "next_check": 0.0, "timed_out": False, "reported": None}
@@ -72,18 +73,25 @@ def _new(members: list, clock, watching = False) -> struct:
 
     def advance(check) -> list:
         """Run the `ready` checks that are due through `check(member)`, which
-        returns `(ok, detail)`, and release the members whose `after`
-        members are all ready. Returns what happened, in order."""
+        returns `(ok, detail)`, or None while the check still runs, to be
+        asked again on the next `advance`; and release the members whose
+        `after` members are all ready. Returns what happened, in order."""
         events = []
         now = clock()
         for m in members:
             s = state[m.name]
             if s["phase"] != _STARTING or m.ready == None or now < s["next_check"]:
                 continue
-            ok, detail = check(m)
+            result = check(m)
             now = clock()
-            s["next_check"] = now + m.ready.interval_ms / 1000.0
             elapsed_ms = (now - s["started_at"]) * 1000
+            if result == None:
+                if elapsed_ms >= m.ready.timeout_ms and not watching:
+                    s["phase"] = _FAILED
+                    events.append(StartEvent(kind = "failed", member = m.name, detail = "not ready after %dms: its check is still running" % m.ready.timeout_ms))
+                continue
+            ok, detail = result
+            s["next_check"] = now + m.ready.interval_ms / 1000.0
             if ok:
                 s["phase"] = _READY
                 events.append(StartEvent(kind = "ready", member = m.name))
