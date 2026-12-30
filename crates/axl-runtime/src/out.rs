@@ -319,8 +319,18 @@ struct Stream {
 impl Stream {
     /// What of `pending` can be written: its whole lines, or all of it with
     /// `all`, or, past [`MAX_PENDING`] and `keep`, all but its last `keep`
-    /// bytes (`unlinked`'s markers not counted), a secret, an escape or a
-    /// character it would split held back too.
+    /// shown bytes ([`before_shown`]) and at least its last `keep` bytes, a
+    /// secret (as written or as shown) or an escape it would split held back
+    /// too. The character or escape a line begins with that the cut falls in
+    /// is written whole instead (all of the line if the escape is still open),
+    /// so less can be held back. What is held back is no longer than
+    /// [`MAX_PENDING`] and `keep` together, a secret or an escape across that
+    /// point aside, so a secret whose parts more than that keeps apart
+    /// (escapes, or control characters the files drop) can be split. The
+    /// secrets the cut would split are found once, those that overlap as one
+    /// ([`secret_spans`]); when the line begins with them, the cut is made
+    /// after them instead, and a secret still arriving that overlaps the last
+    /// of them can be split.
     fn take(&mut self, secrets: &[String], all: bool) -> Option<Vec<u8>> {
         self.take_with(secrets, all, false)
     }
@@ -341,21 +351,35 @@ impl Stream {
             // Past what is kept back too, so a long secret is still held
             // whole.
             None if self.pending.len() > MAX_PENDING + keep => {
-                let mut at = safe_cut(&self.pending, before_unmarked(&self.pending, keep));
-                for secret in secrets.iter().map(|s| s.as_bytes()) {
-                    let window = at.saturating_sub(secret.len() - 1);
-                    let near =
-                        &self.pending[window..(at + secret.len() - 1).min(self.pending.len())];
-                    if let Some(i) = near.windows(secret.len()).position(|w| w == secret)
-                        && window + i < at
-                    {
-                        at = at.min(window + i);
+                let floor = self.pending.len() - (MAX_PENDING + keep);
+                let at = before_shown(&self.pending, keep)
+                    .min(self.pending.len() - keep)
+                    .max(floor);
+                // Past the character or escape the line begins with, which is
+                // written whole; all of the line if the escape is still open.
+                let cut = match safe_cut(&self.pending, at) {
+                    0 => safe_start(&self.pending, at),
+                    cut => cut,
+                };
+                if cut == self.pending.len() {
+                    cut
+                } else {
+                    let spans = secret_spans(&self.pending, secrets, xml);
+                    let within = |at: usize| spans.iter().find(|s| s.start < at && at < s.end);
+                    match within(cut) {
+                        None => cut,
+                        Some(span) if span.start > 0 => span.start,
+                        // The line begins with the secrets it would split:
+                        // after them instead.
+                        Some(span) => {
+                            let mut at = safe_start(&self.pending, span.end);
+                            while let Some(span) = within(at) {
+                                at = safe_start(&self.pending, span.end);
+                            }
+                            at
+                        }
                     }
                 }
-                if xml {
-                    at = before_xml_hit(&self.pending, at, keep, secrets);
-                }
-                if at == 0 { self.pending.len() } else { at }
             }
             None => return None,
         };
@@ -367,31 +391,100 @@ impl Stream {
     }
 }
 
-/// Where in `b` its last `keep` bytes that are not `unlinked`'s markers
-/// begin.
-fn before_unmarked(b: &[u8], keep: usize) -> usize {
-    use bazel::console::links::{UNLINKED_END, UNLINKED_START};
-    let mut segments = vec![];
+/// Where in `b` its last `keep` shown bytes begin: its escape sequences
+/// (`unlinked`'s markers among them) and the control characters the files
+/// drop ([`shows`]) are not counted, so what is held back holds as much of
+/// the text as shown as a secret could begin, however many of them split it.
+/// Where its first run of text begins when it shows fewer, and its end when
+/// it has no text or there are none to keep.
+fn before_shown(b: &[u8], keep: usize) -> usize {
+    if keep == 0 {
+        return b.len();
+    }
+    let mut texts = vec![];
     let mut at = 0;
     for (escape, seg) in bazel::console::ansi::segments(b) {
-        segments.push((
-            at,
-            escape && (seg == UNLINKED_START || seg == UNLINKED_END),
-            seg.len(),
-        ));
+        if !escape {
+            texts.push(at..at + seg.len());
+        }
         at += seg.len();
     }
     let mut left = keep;
-    for (at, marker, len) in segments.into_iter().rev() {
-        if marker {
-            continue;
+    let mut first = b.len();
+    for text in texts.into_iter().rev() {
+        let seg = &b[text.clone()];
+        for i in (0..seg.len()).rev() {
+            if shows(seg, i) {
+                left -= 1;
+                if left == 0 {
+                    return text.start + i;
+                }
+            }
         }
-        if len >= left {
-            return at + len - left;
-        }
-        left -= len;
+        first = text.start;
     }
-    0
+    first
+}
+
+/// Whether byte `i` of `seg`, a run of text, is shown in the output files:
+/// not a control character they drop ([`dropped`]), C1's two bytes included.
+fn shows(seg: &[u8], i: usize) -> bool {
+    match seg[i] {
+        b'\t' => true,
+        b if b < b' ' || b == 0x7f => false,
+        0xc2 => !matches!(seg.get(i + 1), Some(0x80..=0x9f)),
+        0x80..=0x9f => !(i > 0 && seg[i - 1] == 0xc2),
+        _ => true,
+    }
+}
+
+/// Where in `b` its secrets are, as written, as its text shows them (its
+/// escape sequences and the control characters the files drop skipped),
+/// and with `xml` as character references spell them: sorted spans, those
+/// that overlap joined. A byte that is not UTF-8 is read as U+FFFD, which no
+/// secret holds, so each valid run is looked in alone for references.
+fn secret_spans(b: &[u8], secrets: &[String], xml: bool) -> Vec<std::ops::Range<usize>> {
+    use bazel::bes::redact::redaction_ranges;
+    let mut hits = redaction_ranges(b, secrets);
+    let mut shown = Vec::with_capacity(b.len());
+    let mut written_at = Vec::with_capacity(b.len());
+    let mut i = 0;
+    for (escape, seg) in bazel::console::ansi::segments(b) {
+        if !escape {
+            for (j, &byte) in seg.iter().enumerate() {
+                if shows(seg, j) {
+                    shown.push(byte);
+                    written_at.push(i + j);
+                }
+            }
+        }
+        i += seg.len();
+    }
+    hits.extend(
+        redaction_ranges(&shown, secrets)
+            .into_iter()
+            .map(|r| written_at[r.start]..written_at[r.end - 1] + 1),
+    );
+    if xml {
+        let mut offset = 0;
+        for chunk in b.utf8_chunks() {
+            hits.extend(
+                xml_hits(chunk.valid(), secrets)
+                    .into_iter()
+                    .map(|h| offset + h.start..offset + h.end),
+            );
+            offset += chunk.valid().len() + chunk.invalid().len();
+        }
+    }
+    hits.sort_by_key(|h| h.start);
+    let mut spans: Vec<std::ops::Range<usize>> = vec![];
+    for hit in hits {
+        match spans.last_mut() {
+            Some(last) if hit.start < last.end => last.end = last.end.max(hit.end),
+            _ => spans.push(hit),
+        }
+    }
+    spans
 }
 
 /// How many of `unlinked`'s spans `bytes` leaves open: a start it never
@@ -586,8 +679,11 @@ impl Early {
 /// otherwise. Lines a
 /// cursor movement up or an erase of the screen removed are kept: this is
 /// no terminal. An unended line past [`MAX_PENDING`] is written in parts, a
-/// carriage return in one overwriting only that part, and a secret a colour
-/// change splits right at the cut between parts can be written unredacted.
+/// carriage return in one overwriting only that part, and a secret whose
+/// parts more than [`MAX_PENDING`] bytes of escapes or of the control
+/// characters the files drop keep apart, or one still arriving that overlaps
+/// a secret the part ends with, can be written unredacted
+/// ([`Stream::take`]).
 /// `secrets` (the run's secret values: its secret flags' and its typed
 /// variables', those
 /// [`task_record::scrubs`](crate::engine::task_record::scrubs)) are
@@ -787,7 +883,9 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 /// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the output
 /// files are ([`redact_line`]). With no secrets they pass through as they come;
 /// with some, a line is held until it ends (past [`MAX_PENDING`], all but what
-/// could begin a secret), so one split across reads is found whole. A line is
+/// could begin a secret), so one split across reads is found whole, unless
+/// more than [`MAX_PENDING`] bytes of escapes keep its parts apart or it
+/// overlaps a secret the part before it ends with ([`Stream::take`]). A line is
 /// searched as written and, its escapes skipped, as shown; one with a byte that
 /// is not UTF-8 is searched with each such byte as U+FFFD, and written so only
 /// if a secret is found in it.
@@ -1089,25 +1187,6 @@ fn xml_hits(text: &str, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
         .into_iter()
         .map(|r| spans[r.start].0..spans[r.end - 1].1)
         .collect()
-}
-
-/// `at`, a cut in `b`, moved back to where a secret that references spell
-/// across it begins, looked for in the `keep` bytes either side of it. A
-/// byte that is not UTF-8 is read as U+FFFD, which no secret holds, so
-/// each valid run is looked in alone.
-fn before_xml_hit(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> usize {
-    let from = at.saturating_sub(keep);
-    let mut offset = from;
-    let mut cut = at;
-    for chunk in b[from..(at + keep).min(b.len())].utf8_chunks() {
-        for hit in xml_hits(chunk.valid(), secrets) {
-            if offset + hit.start < at && at < offset + hit.end {
-                cut = cut.min(offset + hit.start);
-            }
-        }
-        offset += chunk.valid().len() + chunk.invalid().len();
-    }
-    cut
 }
 
 /// The character the reference at the start of `text` stands for, and the
@@ -3341,6 +3420,222 @@ mod output_log_tests {
         let mut want = vec![b'x'; before];
         want.extend_from_slice(b"<REDACTED>\n");
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn a_log_redactor_finds_a_secret_a_colour_change_splits_at_a_long_lines_cut() {
+        let secret = "s3cr3tvalue";
+        for xml in [false, true] {
+            let keep = if xml {
+                secret.len() * super::MAX_REFERENCE
+            } else {
+                secret.len()
+            };
+            // The colour change after its first byte, its middle, and before
+            // its last.
+            for split in [1, secret.len() / 2, secret.len() - 1] {
+                let coloured = format!("{}\x1b[31m{}", &secret[..split], &secret[split..]);
+                // At every offset near the cut: the second 64 KiB read makes
+                // the line longer than `MAX_PENDING`, and all but what could
+                // hold a secret's start is written.
+                for before in 2 * MAX_PENDING - keep - 20..2 * MAX_PENDING - keep + 5 {
+                    let mut line = "x".repeat(before);
+                    line.push_str(&coloured);
+                    line.push_str(&"y".repeat(MAX_PENDING));
+                    line.push('\n');
+                    let mut r = if xml {
+                        crate::out::LogRedactor::xml(vec![secret.into()])
+                    } else {
+                        crate::out::LogRedactor::with(vec![secret.into()])
+                    };
+                    let mut out = vec![];
+                    for read in line.as_bytes().chunks(64 * 1024) {
+                        out.extend(r.push(read));
+                    }
+                    out.extend(r.finish());
+                    let shown = super::strip_escapes(&String::from_utf8(out).unwrap());
+                    assert!(
+                        !shown.contains(secret) && r.redacted(),
+                        "xml {xml}, split at {split}, at {before}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_long_line_holds_back_stays_bounded_however_many_escapes_it_has() {
+        // A character shown between escapes of 6,000 bytes: holding back
+        // a 64-byte secret's worth of shown text would hold 384,000.
+        let secret = "k".repeat(64);
+        let mut piece = "a\x1b]1337;File=inline=1:".to_string();
+        piece.push_str(&"A".repeat(6000));
+        piece.push('\x07');
+        let line = piece.repeat(300);
+        let mut r = crate::out::LogRedactor::with(vec![secret]);
+        for read in line.as_bytes().chunks(64 * 1024) {
+            r.push(read);
+            assert!(
+                r.stream.pending.len() <= 2 * MAX_PENDING,
+                "{}",
+                r.stream.pending.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_files_find_a_secret_a_dropped_control_character_splits_at_a_long_lines_cut() {
+        // The files drop it, so the secret is whole as they show it.
+        for before in 2 * MAX_PENDING - 30..2 * MAX_PENDING - 5 {
+            let (dir, mut log) = open_log(&["s3cr3tvalue"]);
+            let mut line = "x".repeat(before);
+            line.push_str("s3cr\x003tvalue");
+            line.push_str(&"y".repeat(MAX_PENDING));
+            line.push('\n');
+            for read in line.as_bytes().chunks(64 * 1024) {
+                log.push(read);
+            }
+            let (plain, _) = files(&dir);
+            assert!(
+                !plain.contains("s3cr3tvalue") && plain.contains("x<REDACTED>y"),
+                "at {before}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_line_that_begins_with_the_secret_its_cut_splits_is_cut_after_it() {
+        // The cut falls in the first secret's last part, so it would move to
+        // the line's start; it is made after that secret instead, and what
+        // the line ends with is still held back.
+        let first = format!(
+            "s{}3cr3tvalue{}",
+            "\x1b[31m".repeat(6600),
+            "\x1b[32m".repeat(6600)
+        );
+        for (tail, rest, want) in [
+            ("s3cr", "3tvalue\n", "<REDACTED><REDACTED>\n"),
+            (
+                "\x1b]8;;https://h/?t=s3cr",
+                "3tvalue\x1b\\link\x1b]8;;\x1b\\\n",
+                // The second marker is in the link's target.
+                "<REDACTED>link\n",
+            ),
+            ("\x1b[3", "1mok\n", "<REDACTED>ok\n"),
+        ] {
+            let line = format!("{first}{tail}");
+            let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+            let mut out = r.push(line.as_bytes());
+            assert!(!out.is_empty(), "{tail:?}: the first secret is written");
+            out.extend(r.push(rest.as_bytes()));
+            let out = String::from_utf8(out).unwrap();
+            assert!(
+                !out.contains("s3cr") && !out.contains("3tvalue"),
+                "{tail:?}"
+            );
+            assert_eq!(super::strip_escapes(&out), want, "{tail:?}");
+            let (dir, mut log) = open_log(&["s3cr3tvalue"]);
+            log.push(line.as_bytes());
+            log.push(rest.as_bytes());
+            assert_eq!(files(&dir).0, want, "{tail:?} in the files");
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_a_secret_that_overlaps_itself_is_cut_in_one_pass() {
+        // Its matches overlap into one span as long as the run: the cut is
+        // made at its edge at once, not a secret's length at a time.
+        for (secret, unit) in [("aaaa", "a"), ("abab", "ab")] {
+            let line = unit.repeat(256 * 1024 / unit.len());
+            let mut r = crate::out::LogRedactor::with(vec![secret.into()]);
+            let started = std::time::Instant::now();
+            let mut out = vec![];
+            for read in format!("x{line}\n").as_bytes().chunks(64 * 1024) {
+                out.extend(r.push(read));
+            }
+            out.extend(r.finish());
+            // A marker for each part it is written in, and nothing of it.
+            let out = String::from_utf8(out).unwrap();
+            assert_eq!(out.replace("<REDACTED>", ""), "x\n", "{secret}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "{secret}: {:?}",
+                started.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_line_that_begins_with_a_character_is_cut_after_it() {
+        // It shows less than a secret's length, so the cut would fall in its
+        // first character: it is made after it, and what could begin the
+        // secret is still held back.
+        let keep = "s3cr3tvalue".len() - 1;
+        // Exactly past the limit and `keep` once its last byte arrives.
+        let escapes = MAX_PENDING + keep + 1 - "é".len() - "s3cr3t".len();
+        let fives = [0, 2, 1][escapes % 3];
+        let mut line = "é".to_string();
+        line.push_str(&"\x1b[31m".repeat(fives));
+        line.push_str(&"\x1b[m".repeat((escapes - 5 * fives) / 3));
+        line.push_str("s3cr3t");
+        let (head, last) = line.split_at(line.len() - 1);
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let (dir, mut log) = open_log(&["s3cr3tvalue"]);
+        let mut out = r.push(head.as_bytes());
+        assert!(out.is_empty(), "not past the limit yet");
+        let written = r.push(last.as_bytes());
+        assert_eq!(written, "é".as_bytes(), "the cut is after it");
+        out.extend(written);
+        out.extend(r.push(b"value\n"));
+        for read in [head, last, "value\n"] {
+            log.push(read.as_bytes());
+        }
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(super::strip_escapes(&out), "é<REDACTED>\n");
+        assert_eq!(files(&dir).0, "é<REDACTED>\n");
+    }
+
+    #[test]
+    fn a_long_line_that_shows_nothing_holds_back_keep_bytes() {
+        // The secret as written begins with the last escape's final byte.
+        let line = format!("{}\x1b[31m", "\x1b[32m".repeat(MAX_PENDING / 5 + 3));
+        let mut r = crate::out::LogRedactor::with(vec!["mypassword".into()]);
+        let mut out = r.push(line.as_bytes());
+        assert!(
+            !out.is_empty(),
+            "past the limit, an unended line is written"
+        );
+        out.extend(r.push(b"ypassword\n"));
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("ypassword"), "{:?}", &out[out.len() - 20..]);
+        assert!(
+            out.ends_with("<REDACTED>\n"),
+            "{:?}",
+            &out[out.len() - 20..]
+        );
+    }
+
+    #[test]
+    fn a_long_line_of_escapes_holds_back_its_shown_text_and_keep_bytes() {
+        // Escapes count for none of the shown text held back, so a line of
+        // them that shows less than a secret is held from where its text
+        // begins, and one that shows nothing from its end; and at least
+        // `keep` (one less than the secret) of its bytes is held, whole
+        // escapes.
+        let colour = "\x1b[31m".repeat(MAX_PENDING / 5 + 10);
+        assert_eq!(super::before_shown(colour.as_bytes(), 10), colour.len());
+        let line = format!("{colour}s3cr");
+        assert_eq!(super::before_shown(line.as_bytes(), 10), colour.len());
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut out = r.push(line.as_bytes());
+        let held = "\x1b[31m".repeat(2);
+        assert_eq!(
+            out,
+            &colour.as_bytes()[..colour.len() - held.len()],
+            "what could begin the secret is held"
+        );
+        out.extend(r.push(b"3tvalue\n"));
+        assert_eq!(out, format!("{colour}<REDACTED>\n").as_bytes());
     }
 
     #[test]
