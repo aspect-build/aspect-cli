@@ -591,6 +591,36 @@ fn run_reports_a_target_that_cannot_start() {
     assert_could_not_start(&stderr, "t");
 }
 
+/// `ws`'s config with a `build_end` hook that prints `HOLDING-AFTER-BUILD`
+/// and holds the task until Ctrl-C, so a test can press it after the build
+/// and before the target starts.
+fn hold_after_build(ws: &Workspace) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!(
+            "{config}    t.build_end.append(_hold)\n\ndef _hold(ctx, code):\n    print(\"HOLDING-AFTER-BUILD\")\n    ctx.cancellation.root.wait(timeout_ms = 30000)\n"
+        ),
+    );
+}
+
+/// Ctrl-C after the build, before the target starts, starts nothing and
+/// ends the task with exit 130. A program spawned after Ctrl-C is not bound
+/// to it, so a short one would run and end the task with its own code.
+#[test]
+fn run_starts_nothing_after_ctrl_c_once_the_build_is_done() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    hold_after_build(&ws);
+    let mut session = ws.start(&["run", "//:t"]);
+    session.cli.wait_until("the build's end", |stderr| {
+        stderr.contains("HOLDING-AFTER-BUILD")
+    });
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("Cancelled run task (exit 130)"), "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
 /// A target that does not build is not run.
 #[test]
 fn run_of_a_target_that_does_not_build_runs_nothing() {

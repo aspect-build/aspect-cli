@@ -598,6 +598,11 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
             error(ctx.std, str(resolved.error))
             return _conclude("failed", 1, "Could not determine the run entrypoint for %s" % target)
 
+    # A target spawned after Ctrl-C would be bound to a token of its own,
+    # which the Ctrl-C never cancels.
+    if ctx.cancellation.root.cancelled:
+        return _conclude("aborted", ctx.cancellation.exit_code, "Interrupted")
+
     ph.update(
         "running",
         phases.ProgressStyles(
