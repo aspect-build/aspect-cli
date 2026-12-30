@@ -25,24 +25,21 @@
 //! `ORION_BUILDFILE_SETS` pointing at them the test runs the full sets instead.
 //! Mutants are also counted per mutation kind and file type.
 //!
-//! `passing.txt` is a ratchet: every case listed there must exist and pass,
-//! everything else is reported without failing the test. Run with
-//! `ORION_UPDATE_PASSING=1` (on the committed sets) to rewrite the list from the
-//! cases that pass now. No Go runs here.
+//! Every case must pass: the test reports the failures by category and fails if
+//! there is any. No Go runs here.
 //!
 //! With `ORION_BUILDFILE_RESULTS=<path>` the test also writes every case's
-//! outcome to that file as JSON, before checking the ratchet, for the agent loop
-//! in `orion/parity/loop/`:
+//! outcome to that file as JSON, before failing, for the agent loop in
+//! `orion/parity/loop/`:
 //!
 //! ```text
-//! {"cases": [{"id": ..., "gating": bool, "status": "pass" | "fail",
-//!             "category": ..., "detail": ..., "input": ..., "golden": ...,
-//!             "kinds": [...]}]}
+//! {"cases": [{"id": ..., "status": "pass" | "fail", "category": ...,
+//!             "detail": ..., "input": ..., "golden": ..., "kinds": [...]}]}
 //! ```
 //!
-//! Every case gates, so `gating` is always true. `category` and `detail` are empty
-//! for a passing case; `input` and `golden` are relative to the repository root
-//! when they lie inside it, and `golden` is empty for a syntax-error case.
+//! `category` and `detail` are empty for a passing case; `input` and `golden`
+//! are relative to the repository root when they lie inside it, and `golden` is
+//! empty for a syntax-error case.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -364,16 +361,9 @@ fn report_groups(set: &str, cases: &[Case], passed: &BTreeSet<String>) {
 #[test]
 fn formatter_corpus() {
     let started = Instant::now();
-    let passing_path = root().join("passing.txt");
-    let listed: BTreeSet<String> = std::fs::read_to_string(&passing_path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect();
-
-    let full = std::env::var_os("ORION_BUILDFILE_SETS").map(PathBuf::from);
-    let sets_dir = full.clone().unwrap_or_else(root);
+    let sets_dir = std::env::var_os("ORION_BUILDFILE_SETS")
+        .map(PathBuf::from)
+        .unwrap_or_else(root);
     let profile = profiles::default_profile();
     let commit = &profile.buildtools[..12];
     let mut cases = buildtools_cases();
@@ -443,50 +433,11 @@ fn formatter_corpus() {
         write_results(Path::new(&path), &cases, &failures);
     }
 
-    if std::env::var_os("ORION_UPDATE_PASSING").is_some() {
-        assert!(
-            full.is_none(),
-            "ORION_UPDATE_PASSING lists the committed sets; unset ORION_BUILDFILE_SETS"
-        );
-        let mut text = String::from(
-            "# Cases that pass and must keep passing; regenerate with ORION_UPDATE_PASSING=1.\n",
-        );
-        for id in &passed {
-            text.push_str(id);
-            text.push('\n');
-        }
-        std::fs::write(&passing_path, text).unwrap();
-        eprintln!("wrote {} cases to {}", passed.len(), passing_path.display());
-        return;
-    }
-
-    let newly: Vec<&String> = passed.iter().filter(|id| !listed.contains(*id)).collect();
-    if !newly.is_empty() {
-        eprintln!(
-            "{} cases pass that passing.txt does not list; run with ORION_UPDATE_PASSING=1 to add them",
-            newly.len()
-        );
-    }
-    let ids: BTreeSet<&String> = cases.iter().map(|c| &c.id).collect();
-    let missing: Vec<&String> = listed.iter().filter(|id| !ids.contains(id)).collect();
     assert!(
-        missing.is_empty(),
-        "cases listed in passing.txt do not exist:\n{}",
-        missing
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    let regressed: Vec<&String> = listed.iter().filter(|id| !passed.contains(*id)).collect();
-    assert!(
-        regressed.is_empty(),
-        "cases listed in passing.txt now fail:\n{}",
-        regressed
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+        failures.is_empty(),
+        "{} of {} formatter cases fail (by category above; ORION_BUILDFILE_ALL_FAILURES=1 lists every one)",
+        failures.len(),
+        cases.len()
     );
 }
 
@@ -527,9 +478,8 @@ fn write_results(path: &Path, cases: &[Case], failures: &[(String, Failure)]) {
             let failure = failed.get(c.id.as_str());
             let kinds: Vec<String> = c.kinds.iter().map(|k| json_string(k)).collect();
             format!(
-                "{{\"id\": {}, \"gating\": {}, \"status\": \"{}\", \"category\": {}, \"detail\": {}, \"input\": {}, \"golden\": {}, \"kinds\": [{}]}}",
+                "{{\"id\": {}, \"status\": \"{}\", \"category\": {}, \"detail\": {}, \"input\": {}, \"golden\": {}, \"kinds\": [{}]}}",
                 json_string(&c.id),
-                true,
                 if failure.is_some() { "fail" } else { "pass" },
                 json_string(failure.map_or("", |f| f.category.as_str())),
                 json_string(failure.map_or("", |f| f.detail.as_str())),

@@ -47,7 +47,3 @@ regressions/
 
 full.sh regenerates the full corpus and mutant sets and runs the parity test on
 them; minimise.py (full.sh --minimise) reselects the committed subsets.
-
-passing.txt
-  The ratchet: cases that pass and must keep passing (see
-  crates/bazel-starlark/tests/corpus.rs).
