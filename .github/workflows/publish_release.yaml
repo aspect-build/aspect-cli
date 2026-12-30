@@ -23,9 +23,10 @@ permissions:
 jobs:
   build_release_artifacts:
     uses: ./.github/workflows/build_release_artifacts.yaml
+    # No secrets: this job runs the build scripts of every dependency.
     with:
       release: true
-    # No secrets: this job runs the build scripts of every dependency.
+      prerelease: ${{ endsWith(inputs.tag_name, '-pre') }}
   # Runs the new binary in a job of its own, since a process it starts would
   # outlive its step and could read the signing key in the release job.
   check_version:
@@ -40,14 +41,13 @@ jobs:
         with:
           name: artifact
       # The signature covers the version the binaries report: the tag without
-      # `v` or a trailing `-pre`.
+      # `v`.
       - name: Compare the version with the tag
         env:
           DO_NOT_TRACK: "1"
         run: |
           set -o errexit -o nounset -o pipefail
           expected="${TAG#v}"
-          expected="${expected%-pre}"
           cli="${RUNNER_TEMP}/aspect-cli"
           cp assets/aspect-cli-x86_64-unknown-linux-musl "${cli}"
           chmod +x "${cli}"
@@ -101,7 +101,6 @@ jobs:
             exit 1
           fi
           version="${TAG#v}"
-          version="${version%-pre}"
           key="${RUNNER_TEMP}/signing.pem"
           trap 'rm -f "${key}"' EXIT
           (umask 077 && printf '%s\n' "${SIGNING_KEY}" > "${key}")
