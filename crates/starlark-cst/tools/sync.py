@@ -10,24 +10,28 @@ reproduces one buildtools release, the one the ledger
 `crates/starlark-cst/tools/buildtools.json` names as `synced`. It splits into
 mechanism, the Rust code of starlark-cst and bazel-starlark, and policy, the
 generated AXL profile `buildifier.axl` in
-`crates/aspect-cli/src/builtins/aspect/starlark_format/`. The ledger also holds
-the review of every upstream commit since the release synced before
-(`previous`) that touches `build/` or `tables/` outside tests: what was ported
-in Rust (`ported`), the profile fields it changed (`policy`), or why it changes
-nothing `build.Format` does (`none`).
+`crates/aspect-cli/src/builtins/aspect/starlark_format/`. The ledger also names
+the buildtools commit whose grammar the parser implements (`grammar`), and
+holds the review of every upstream commit since the release synced before
+(`previous`) that touches `build/`, `labels/` or `tables/` outside tests: what
+was ported in Rust (`ported`), the profile fields it changed (`policy`), or why
+it changes nothing `build.Format` does (`none`).
 
 Steps:
 
 1. Fetch buildtools into `<work>/buildtools.git` and resolve REV. A commit other
    than the synced one replaces it in the ledger (it must descend from it, which
    becomes `previous`), with its Go module path and version, and the goyacc
-   version its `go.mod` pins (else the previous one's); the reviews start over.
+   version its `go.mod` pins (else the previous one's); the reviews start over
+   and `grammar` carries over.
 2. Review: list the upstream commits in previous..REV that the ledger does not
    review, with the files they touch. Port each one's mechanism changes in Rust
    and record its review.
-3. When `build/parse.y.go` differs from the previous release's, regenerate the
-   parser tables (`gentables.sh`) and renumber the rules in `reduce` in
-   `src/parse.rs` (`rules.py OLD_PARSE_Y NEW_PARSE_Y`).
+3. When `build/parse.y.go` differs from the one at the ledger's `grammar`,
+   regenerate the parser tables (`gentables.sh`); renumber the rules in
+   `reduce` in `src/parse.rs` (`rules.py OLD_PARSE_Y NEW_PARSE_Y`), port the
+   actions of the rules the grammar adds, and set `grammar` to the synced
+   commit.
 4. Pin the `build.Format` oracle (`orion/parity/reference/buildfmt`) to the
    release, in its `go.mod` and in the `buildfmt` entry of the reference
    toolchain's `versions.json`, and read its facts from it: the rule tables, the rewrite
@@ -44,8 +48,9 @@ Steps:
    `<work>/<commit>-groups.json` in the agent loop's groups format (area:
    formatter), with pass counts per set.
 
-It exits 1 when an upstream change is not reviewed or a case fails. Needs git,
-go, python3 and cargo; Go downloads the toolchain a module asks for.
+It exits 1 when an upstream change is not reviewed, the grammar is not ported
+or a case fails. Needs git, go, python3 and cargo; Go downloads the toolchain a
+module asks for.
 """
 
 import argparse
@@ -67,8 +72,8 @@ PROFILES = os.path.join(REPO, "crates", "aspect-cli", "src", "builtins", "aspect
 PROFILE = "buildifier"
 TESTDATA = os.path.join(REPO, "orion", "parity", "buildfile", "buildtools", "testdata")
 UPSTREAM = "https://github.com/bazel-contrib/buildtools"
-MECHANISM_PATHS = ["build", "tables"]
-EXCLUDED = [":!build/*_test.go", ":!build/testdata", ":!tables/*_test.go", ":!tables/testdata", ":!build/BUILD.bazel", ":!tables/BUILD.bazel"]
+MECHANISM_PATHS = ["build", "labels", "tables"]
+EXCLUDED = [":!%s/%s" % (d, x) for d in MECHANISM_PATHS for x in ("*_test.go", "testdata", "BUILD.bazel")]
 
 # The `tables` values profiles carry; build.Format reading another is uncovered.
 KNOWN_TABLES = {
@@ -383,6 +388,7 @@ def main():
             module=module,
             version=module_version(module, commit),
             goyacc=goyacc_of(repo, commit, ledger["synced"]["goyacc"]),
+            grammar=ledger["synced"]["grammar"],
             previous=ledger["synced"]["commit"],
         )
         ledger = {"synced": entry, "upstream": []}
@@ -394,16 +400,18 @@ def main():
             files = git(repo, "show", "--stat", "--format=", sha, "--", *MECHANISM_PATHS, *EXCLUDED).rstrip()
             problems.append("upstream %s %s is not reviewed in buildtools.json:\n%s" % (sha[:12], subject, files))
 
+    ported = entry["grammar"]
     grammar = git(repo, "rev-parse", "%s:build/parse.y.go" % commit).strip()
-    if grammar != git(repo, "rev-parse", "%s:build/parse.y.go" % entry["previous"]).strip():
+    if grammar != git(repo, "rev-parse", "%s:build/parse.y.go" % ported).strip():
         gentables = os.path.join(args.work, "gentables")
         run(["bash", os.path.join(HERE, "gentables.sh"), gentables], capture=False)
-        old = os.path.join(args.work, "parse-%s.y" % entry["previous"][:12])
-        write(old, show(repo, entry["previous"], "build/parse.y"))
+        old = os.path.join(args.work, "parse-%s.y" % ported[:12])
+        write(old, show(repo, ported, "build/parse.y"))
         problems.append(
             "new grammar: renumber `reduce` in crates/starlark-cst/src/parse.rs with "
-            "`python3 -I crates/starlark-cst/tools/rules.py %s %s/buildtools-%s/build/parse.y` "
-            "and port the actions of the rules it adds" % (old, gentables, commit[:12])
+            "`python3 -I crates/starlark-cst/tools/rules.py %s %s/buildtools-%s/build/parse.y`, "
+            "port the actions of the rules it adds, then set `grammar` in buildtools.json to %s"
+            % (old, gentables, commit[:12], commit)
         )
 
     pin_oracle(entry)

@@ -5,6 +5,7 @@
     "module": "github.com/bazel-contrib/buildtools/v10",
     "version": "v10.3.0",
     "goyacc": "v0.50.0",
+    "grammar": "af3aa417e64763c30d32966d2234df4f5c83597c",
     "previous": "82285db8e1af42013d863701e44735b1e07bdefe"
   },
   "upstream": [
