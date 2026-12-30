@@ -345,7 +345,6 @@ def corpus_test(work):
         os.remove(results)
     env = dict(os.environ, ORION_BUILDFILE_RESULTS=results)
     env.pop("ORION_BUILDFILE_SETS", None)
-    env.pop("ORION_UPDATE_PASSING", None)
     r = run(["cargo", "test", "-q", "-p", "bazel-starlark", "--test", "corpus", "--", "--nocapture"], env=env, check=False)
     if not os.path.exists(results):
         raise SystemExit("sync.py: the corpus test wrote no results:\n%s" % r.stderr[-4000:])

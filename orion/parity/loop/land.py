@@ -295,7 +295,6 @@ class Lander:
                 after = self.checks.score(self.root, fix_tip, out=checks_mod.LANDED_JSON)
                 passing = looplib.base_passing(
                     _json_or(self.git.show(base, looplib.SCOREBOARD), {}),
-                    self.git.show(base, looplib.PASSING) or "",
                     _json_or(self.git.show(base, looplib.TIER2_SCOREBOARD), {}),
                     after.get("tier2_repos", []),
                 )

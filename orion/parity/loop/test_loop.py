@@ -98,12 +98,14 @@ def sample_doc():
     ]
     buildfile = {
         "cases": [
-            {"id": "mutants/1/BUILD", "gating": True, "status": "fail", "category": "output differs (build)",
+            {"id": "mutants/1/BUILD", "status": "fail", "category": "output differs (build)",
              "detail": "line 1", "input": "orion/parity/buildfile/mutants/1/BUILD.in",
              "golden": "orion/parity/buildfile/mutants/1/BUILD.golden", "kinds": ["quotes"]},
-            {"id": "mutants/2/x.bzl", "gating": False, "status": "fail", "category": "output differs (bzl)",
+            {"id": "mutants/3/BUILD", "status": "fail", "category": "output differs (build)",
+             "detail": "line 3", "input": "i", "golden": "g", "kinds": []},
+            {"id": "mutants/2/x.bzl", "status": "fail", "category": "output differs (bzl)",
              "detail": "line 2", "input": "i", "golden": "g", "kinds": []},
-            {"id": "buildtools/golden/001.golden->001.golden@bzl", "gating": True, "status": "pass", "category": "",
+            {"id": "buildtools/golden/001.golden->001.golden@bzl", "status": "pass", "category": "",
              "detail": "", "input": "i", "golden": "g", "kinds": []},
         ]
     }
@@ -164,11 +166,11 @@ class Tier2Test(unittest.TestCase):
         self.assertEqual(looplib.tier2_selected(repos, "all"), ["h", "m", "s", "t"])
         self.assertEqual(looplib.tier2_selected(repos, "none"), [])
         passing = looplib.base_passing(
-            {"cases": {"go/a": "pass", "go/b": "fail"}}, "x/1\n",
+            {"cases": {"go/a": "pass", "go/b": "fail"}},
             {"cases": {"t/noop": "pass", "t/x": "fail", "m/noop": "pass"}}, ["t", "s"],
         )
-        self.assertEqual(passing, {"go/a", "buildfile/x/1", "t/noop"})
-        self.assertEqual(looplib.base_passing({}, "", {"cases": {"t/noop": "pass"}}), set())
+        self.assertEqual(passing, {"go/a", "t/noop"})
+        self.assertEqual(looplib.base_passing({}, {"cases": {"t/noop": "pass"}}), set())
 
     def test_tier_two_cases_rank_in_their_last_language_area(self):
         areas = [dict(a, match=list(a["match"])) for a in AREAS]
@@ -243,7 +245,7 @@ class GroupsTest(unittest.TestCase):
         # The same value crates/orion-parity's group_id test expects.
         self.assertEqual(looplib.group_id(["suite", "shape"], ["go", "rule-missing"]), "f03298bafe431d1f")
 
-    def test_document_orders_by_area_tier_holdout_gating_and_size(self):
+    def test_document_orders_by_area_tier_holdout_and_size(self):
         doc = sample_doc()
         order = [(g["area"], g["id"] if g["source"] == "parity" else g["signature"][1]) for g in doc["groups"]]
         self.assertEqual(
@@ -259,10 +261,8 @@ class GroupsTest(unittest.TestCase):
             ],
         )
         fmt = doc["groups"][0]
-        self.assertEqual(fmt["members"], ["buildfile/mutants/1/BUILD"])
+        self.assertEqual(fmt["members"], ["buildfile/mutants/1/BUILD", "buildfile/mutants/3/BUILD"])
         self.assertEqual(fmt["id"], looplib.group_id(looplib.BUILDFILE_DIMS, fmt["signature"]))
-        self.assertTrue(fmt["gating"])
-        self.assertFalse(doc["groups"][1]["gating"])
         self.assertEqual(doc["cases"]["buildfile/buildtools/golden/001.golden->001.golden@bzl"]["status"], "pass")
         self.assertEqual(doc["cases"]["go/a"]["fixture"], "fixtures/go/a")
         self.assertNotIn("fixture", doc["cases"]["go/c"])
@@ -335,7 +335,6 @@ class RatchetTest(unittest.TestCase):
 
         passing = looplib.base_passing(
             {"cases": {"go/c": "pass", "core/x": "pass", "go/a": "fail"}},
-            "# header\nbuildtools/golden/001.golden->001.golden@bzl\n",
         )
         self.assertEqual(
             looplib.regressions(passing, after),
@@ -522,7 +521,7 @@ def fake_doc(statuses, commit="", tier2_repos=("r1",)):
         if failing:
             groups.append({"id": gid, "source": "parity", "dims": ["suite"], "signature": ["s"], "size": len(failing),
                            "members": failing, "suites": ["s"], "languages": ["go"], "tiers": [1], "holdout": [],
-                           "gating": True, "area": "go", "rank": 1})
+                           "area": "go", "rank": 1})
     return {"version": 1, "commit": commit, "engine": "fake", "groups": groups, "cases": cases,
             "tier2_repos": sorted(tier2_repos)}
 
@@ -589,7 +588,6 @@ class LandTest(unittest.TestCase):
         self.write(seed, "status.json", {"s/a": "fail", "s/b": "fail", "s/c": "pass"})
         self.write(seed, looplib.SCOREBOARD, {"cases": {"s/a": "fail", "s/b": "fail", "s/c": "pass"}})
         self.write(seed, looplib.TIER2_SCOREBOARD, {"cases": {}})
-        self.write(seed, looplib.PASSING, "# passing\n")
         self.write(seed, looplib.STATE, looplib.empty_state())
         self.write(seed, "src.txt", "one\ntwo\n")
         self.write(seed, looplib.CORPUS, {"cases": [

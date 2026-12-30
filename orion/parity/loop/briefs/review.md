@@ -44,9 +44,8 @@ and leave no background processes.
 6. Commit messages: conventional-commit prefix, no Claude attribution, no
    upstream issue references, no em dashes. No em dashes in added code,
    comments or help text either (the scan lists them).
-7. `orion/parity/scoreboard.json`, `orion/parity/buildfile/passing.txt` and
-   `orion/parity/loop/state.json` are the lander's: it drops the branch's edits
-   to them and regenerates them. A scoreboard edit is fine only as the record of
+7. `orion/parity/scoreboard.json` and `orion/parity/loop/state.json` are the
+   lander's: it drops the branch's edits to them and regenerates them. A scoreboard edit is fine only as the record of
    a case the branch adds; anything else there is a red flag.
 
 ## Scan

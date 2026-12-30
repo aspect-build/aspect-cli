@@ -158,7 +158,6 @@ class Checks:
         groups_json = looplib.load_json(groups_out)
         tier2 = self.score_tier2(root, keep + "-tier2")
         env = self._env(ORION_BUILDFILE_RESULTS=buildfile)
-        env.pop("ORION_UPDATE_PASSING", None)
         env.pop("ORION_BUILDFILE_SETS", None)
         log = self._log(root, "formatter")
         code = run_bounded(FORMATTER_TEST, root, self.score_timeout, log, env=env)
@@ -251,19 +250,13 @@ class Checks:
         return code == 0, log
 
     def update_ratchets(self, root):
-        """Rewrites `scoreboard.json`, `passing.txt` and, for the selected tier-2
+        """Rewrites `scoreboard.json` and, for the selected tier-2
         repositories (`tier2`), `tier2/scoreboard.json` in `root` from fresh runs;
         a tier-2 update leaves the other repositories' cases as they were."""
         log = self._log(root, "update-scoreboard")
         code = run_bounded(PARITY + ["run", "--update-scoreboard"], root, self.score_timeout, log, env=self._env())
         if code != 0:
             raise looplib.LoopError("run --update-scoreboard failed (exit %d):\n%s" % (code, tail(log)))
-        env = self._env(ORION_UPDATE_PASSING="1")
-        env.pop("ORION_BUILDFILE_SETS", None)
-        log = self._log(root, "update-passing")
-        code = run_bounded(FORMATTER_TEST, root, self.score_timeout, log, env=env)
-        if code != 0:
-            raise looplib.LoopError("ORION_UPDATE_PASSING=1 formatter test failed (exit %d):\n%s" % (code, tail(log)))
 
         if self.tier2 != "none":
             log = self._log(root, "update-tier2-scoreboard")

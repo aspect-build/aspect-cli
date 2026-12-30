@@ -59,8 +59,8 @@ cd <printed path> && cargo patch-crate
    ```text
    {"version": 1, "commit", "engine",
     "groups": [{"id", "source": "parity"|"buildfile", "dims", "signature", "size",
-                "members", "suites", "languages", "tiers", "holdout", "gating",
-                "area", "rank"}, ...],     # in pick order
+                "members", "suites", "languages", "tiers", "holdout", "area",
+                "rank"}, ...],             # in pick order
     "cases": {<id>: {"source", "status", "tier", "holdout", ...details when failing}}}
    ```
 
@@ -82,14 +82,14 @@ cd <printed path> && cargo patch-crate
    ```text
    {"commit", "window": [<areas picked from>],
     "picked": [{"id", "source", "area", "rank", "dims", "signature", "size",
-                "suites", "languages", "tiers", "holdout", "gating", "attempt",
+                "suites", "languages", "tiers", "holdout", "attempt",
                 "reopened"}],
     "to_park": [{"id", "signature", "attempts", "no_progress"}],
     "parked": <parked groups skipped>, "excluded": [...]}
    ```
 
    Order: language area (`order.json`, the plan's language order), then tier,
-   then held-out groups last, then groups with no gating member last, then size.
+   then held-out groups last, then size.
    `--window 1` (the default) picks only from the first area that still has an
    eligible group; parked and in-flight groups are not eligible, so the window
    moves on when an area is done or fully in flight. No two picked or in-flight
@@ -136,8 +136,9 @@ cd <printed path> && cargo patch-crate
    its repository is in the `--tier2` selection the score ran), and on a
    hand-authored regression case whose committed expected output differs from
    what `orion-parity settle` writes from the pinned reference; then regenerates
-   `scoreboard.json`, `passing.txt` and the selected repositories' cases in
-   `tier2/scoreboard.json`, runs `orion/ci.sh`, records the attempt
+   `scoreboard.json` and the selected repositories' cases in
+   `tier2/scoreboard.json`, runs `orion/ci.sh` (where every formatter case
+   gates), records the attempt
    in `state.json`, commits that, and pushes with `git push origin
    HEAD:refs/heads/orion` after checking `git branch --show-current`. When
    `orion` moved meanwhile it fetches and starts over, up to `--retries` (3).
@@ -175,8 +176,8 @@ Merging `origin/main` into `orion` (daily) is not part of the tick.
 `last_commit`, `size`, `members_digest`, `parked`, `parked_digest` and
 `analysis`. Only `land`, `record` and `park` change it, each as its own commit
 on `orion`. The lander drops a fix branch's edits to it, to
-`orion/parity/scoreboard.json`, to `orion/parity/tier2/scoreboard.json` and to
-`orion/parity/buildfile/passing.txt`, and regenerates them; a fix branch touches the scoreboard only to record a case it
+`orion/parity/scoreboard.json` and to `orion/parity/tier2/scoreboard.json`, and
+regenerates them; a fix branch touches the scoreboard only to record a case it
 adds (`orion-parity run --update-scoreboard`), so its own ratchet run passes.
 
 ## Engine

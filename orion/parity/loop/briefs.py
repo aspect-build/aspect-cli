@@ -41,7 +41,6 @@ DATA_FILES = (
     "orion/parity/tier2/kinds.json",
     "orion/parity/tier2/scoreboard.json",
     looplib.SCOREBOARD,
-    looplib.PASSING,
     looplib.STATE,
 )
 

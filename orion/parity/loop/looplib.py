@@ -14,7 +14,7 @@ The groups document (`score` writes it, `pick`, `brief` and `land` read it):
 
     group: {"id", "source": "parity" | "buildfile", "dims", "signature",
             "size", "members", "suites", "languages", "tiers", "holdout",
-            "gating", "area", "rank"}
+            "area", "rank"}
     case:  {"source", "status": "pass" | "fail" | "error" | "skip",
             "tier", "holdout", plus, when not passing, the source's details:
             parity "fixture" (tier 1) or "recipe" (tier 2), "mismatches",
@@ -73,9 +73,8 @@ EM_DASH = chr(0x2014)
 # them are dropped and their rebase conflicts resolve to the target's version.
 SCOREBOARD = "orion/parity/scoreboard.json"
 TIER2_SCOREBOARD = "orion/parity/tier2/scoreboard.json"
-PASSING = "orion/parity/buildfile/passing.txt"
 STATE = "orion/parity/loop/state.json"
-BOOKKEEPING = (SCOREBOARD, TIER2_SCOREBOARD, PASSING, STATE)
+BOOKKEEPING = (SCOREBOARD, TIER2_SCOREBOARD, STATE)
 PARKED_DIR = "orion/parity/parked"
 CORPUS = "orion/parity/corpus.json"
 # The hand-authored tier-1 suite, whose expected output `orion-parity settle`
@@ -169,14 +168,13 @@ def area_of(areas, case):
 
 
 def sort_key(group):
-    """Pick order: language area, then tier, then held-out last, then groups
-    with no gating member last, then larger groups first, then id."""
+    """Pick order: language area, then tier, then held-out last, then larger
+    groups first, then id."""
     all_holdout = bool(group["members"]) and len(group["holdout"]) == len(group["members"])
     return (
         group["rank"],
         min(group["tiers"] or [1]),
         all_holdout,
-        not group["gating"],
         -group["size"],
         group["id"],
     )
@@ -312,7 +310,6 @@ def parity_groups(groups, dims, areas):
                 "languages": g["languages"],
                 "tiers": g["tiers"],
                 "holdout": g["holdout"],
-                "gating": True,
                 "area": area,
                 "rank": rank,
             }
@@ -333,7 +330,6 @@ def buildfile_cases_and_groups(results, areas):
             "languages": ["starlark"],
             "tier": 1,
             "holdout": False,
-            "gating": r["gating"],
         }
         if r["status"] != "pass":
             for k in ("input", "golden", "category", "detail", "kinds"):
@@ -357,7 +353,6 @@ def buildfile_cases_and_groups(results, areas):
                 "languages": ["starlark"],
                 "tiers": [1],
                 "holdout": [],
-                "gating": any(cases[m]["gating"] for m in members),
                 "area": area,
                 "rank": rank,
             }
@@ -533,7 +528,6 @@ def pick(doc, state, n, window=1, exclude=()):
                 "languages": g["languages"],
                 "tiers": g["tiers"],
                 "holdout": len(g["holdout"]),
-                "gating": g["gating"],
                 "attempt": (e["attempts"] if e else 0) + 1,
                 "reopened": reopened,
             }
@@ -552,10 +546,10 @@ def pick(doc, state, n, window=1, exclude=()):
 # Ratchet and progress, from structured results.
 
 
-def base_passing(scoreboard, passing_txt, tier2_scoreboard=None, tier2_repos=()):
-    """Case ids the target branch records as passing: scoreboard passes, the
-    formatter's `passing.txt` (namespaced), and the tier-2 scoreboard's passes
-    of the repositories in `tier2_repos`, the ones a score ran."""
+def base_passing(scoreboard, tier2_scoreboard=None, tier2_repos=()):
+    """Case ids the target branch records as passing: scoreboard passes and the
+    tier-2 scoreboard's passes of the repositories in `tier2_repos`, the ones a
+    score ran. Formatter cases are not recorded: every one gates `orion/ci.sh`."""
     ids = {cid for cid, s in scoreboard.get("cases", {}).items() if s == "pass"}
     repos = set(tier2_repos)
     ids.update(
@@ -563,10 +557,6 @@ def base_passing(scoreboard, passing_txt, tier2_scoreboard=None, tier2_repos=())
         for cid, s in (tier2_scoreboard or {}).get("cases", {}).items()
         if s == "pass" and cid.split("/", 1)[0] in repos
     )
-    for line in passing_txt.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            ids.add(BUILDFILE_PREFIX + line)
     return ids
 
 
