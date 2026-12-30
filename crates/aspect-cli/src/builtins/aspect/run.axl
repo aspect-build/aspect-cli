@@ -9,10 +9,13 @@ build together in one build and run side by side, and every target under
 CLI can stop each one and everything it started. They write to the CLI's
 stdout and stderr, so a program keeps its terminal, colours and all.
 Without `--watch` the task ends once every target has exited; the first to
-exit non-zero stops the rest, and its exit code is the task's. Under
-`--watch`, each target has its own change detector and supervisor (see
-`watch_supervisor.axl`), so a rebuild restarts or updates only the targets
-whose runfiles, outputs or launch settings it changed."""
+exit non-zero stops the rest, and its exit code is the task's; one whose
+program cannot start (a bad `#!` line) stops the rest too, with exit 1.
+Under `--watch`, each target has its own change detector and supervisor
+(see `watch_supervisor.axl`), so a rebuild restarts or updates only the
+targets whose runfiles, outputs or launch settings it changed; a target
+that cannot start is reported and starts after the next successful
+build."""
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "drain_tick_ms", "finish_runs", "start_bazel")
@@ -44,6 +47,20 @@ def _resolve(runs, target: str) -> struct:
     the error it settled with."""
     err, runnable = runs.get(target).catch(*_RUN_ERRORS).block()
     return struct(runnable = runnable, error = err)
+
+def _spawn(command: std.process.Command, path: str) -> tuple:
+    """Spawn `command`, which runs the program at `path`. Returns
+    `(child, None)`, or `(None, why)` when the program could not start,
+    such as a script whose `#!` line names a missing interpreter: `why`
+    gives the OS error alone, since the runtime's message repeats the
+    absolute path."""
+
+    # A failed spawn raises an untyped error: only `spawn` is inside the
+    # catch, so nothing else is caught with it.
+    err, child = catch(command.spawn)
+    if err:
+        return None, "`%s` could not start: %s; if it is a script, check its `#!` line" % (path, err.message.rpartition(": ")[2])
+    return child, None
 
 def _targets_label(targets: list[str]) -> str:
     """How progress lines name `targets`: each of up to three, or the first
@@ -154,10 +171,11 @@ def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags
 def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, label: str, forward_args: list[str], spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
     """Spawn the watched `target` from its `Runnable`, as
     `watch_supervisor.watched_command` sets it up; None when the last build
-    left none, or once Ctrl-C has ended the watch: a restart that a rebuild
-    began before it would otherwise start the target again. `label` names
-    every target of the watch, for the progress line; the stream line names
-    `target` alone."""
+    left none, when its program could not start, which is reported and
+    leaves it to start after the next successful build, or once Ctrl-C has
+    ended the watch: a restart that a rebuild began before it would
+    otherwise start the target again. `label` names every target of the
+    watch, for the progress line; the stream line names `target` alone."""
     if ctx.cancellation.root.cancelled:
         return None
     if runnable == None:
@@ -173,7 +191,10 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, label: str, forw
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
     command = runnable.command(args = forward_args, env = extra_environment, cwd = spawn_cwd)
-    return watch_supervisor.watched_command(command, stdin).spawn()
+    child, why = _spawn(watch_supervisor.watched_command(command, stdin), runnable.path)
+    if child == None:
+        error(ctx.std, "%s: %s" % (target, why))
+    return child
 
 def _watched_target(ctx: TaskContext, ph, ws, target: str, label: str, forward_args: list[str], spawn_cwd: str | None) -> struct:
     """One target of a watch: its change detector, the source tracker its
@@ -434,17 +455,20 @@ def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]
     if len(targets) > 1 and forward_args:
         ctx.std.process.exit(1, "arguments after `--` need a single target, not %d; give each target its arguments in its rule's `args` instead" % len(targets))
 
-def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> tuple:
+def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> struct | None:
     """Run each `(target, runnable)` of `runnables` side by side, each set up
     as `watch_supervisor.watched_command` sets up a watched target, until
     every one has exited. The first to exit non-zero stops the rest, as
     cancellation does; of several seen exiting in one poll, the first listed
-    counts. Ctrl-C stops them all, and what an exited one left in its process
-    group: each is bound to the task's cancellation. One still running when
-    the task ends otherwise is stopped too; what one that exited left running
-    in its process group keeps running then, as `bazel run` leaves it.
+    counts. One whose program cannot start stops those started before it
+    and starts none after it. Ctrl-C stops them all, and what an exited one
+    left in its process group: each is bound to the task's cancellation. One
+    still running when the task ends otherwise is stopped too; what one that
+    exited left running in its process group keeps running then, as
+    `bazel run` leaves it.
 
-    Returns `(target, code)` for the first to exit non-zero, or `(None, 0)`."""
+    Returns `struct(code, text)` for the first to exit non-zero, or for one
+    that could not start (code 1); None when every one exited 0."""
     spawned = []
 
     def stop_running():
@@ -456,10 +480,13 @@ def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> t
         for child in running:
             child.wait()
 
-    # Registered first, so a spawn that fails stops those before it.
     ctx.defer(stop_running)
     for target, runnable in runnables:
-        spawned.append((target, watch_supervisor.watched_command(runnable.command(cwd = spawn_cwd)).spawn()))
+        child, why = _spawn(watch_supervisor.watched_command(runnable.command(cwd = spawn_cwd)), runnable.path)
+        if child == None:
+            stop_running()
+            return struct(code = 1, text = "%s: %s" % (target, why))
+        spawned.append((target, child))
     running = spawned
     first_failure = None
     for _tick in sleep_iter(_WATCH_TICK_MS):
@@ -478,7 +505,10 @@ def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> t
         running = still_running
         if not running:
             break
-    return first_failure if first_failure != None else (None, 0)
+    if first_failure == None:
+        return None
+    target, code = first_failure
+    return struct(code = code, text = "%s exited %d" % (target, code))
 
 def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.watch:
@@ -582,18 +612,24 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
         # The user's own program, run as Bazel would: the CLI's stdin, stdout
         # and stderr as they are, not piped.
         runnable = build_result.resolved[targets[0]].runnable
-        code = exit_code_of(runnable.command(args = forward_args, cwd = spawn_cwd).stdin("inherit").stdout("inherit").stderr("inherit").spawn().wait())
-        failed_target = targets[0] if code != 0 else None
+        command = runnable.command(args = forward_args, cwd = spawn_cwd).stdin("inherit").stdout("inherit").stderr("inherit")
+        child, why = _spawn(command, runnable.path)
+        if child == None:
+            failure = struct(code = 1, text = "%s: %s" % (targets[0], why))
+        else:
+            code = exit_code_of(child.wait())
+            failure = struct(code = code, text = "%s exited %d" % (targets[0], code)) if code != 0 else None
     else:
-        failed_target, code = _run_together(ctx, [(target, build_result.resolved[target].runnable) for target in targets], spawn_cwd)
-    if code == 0:
-        return _conclude("passed", code, "Ran %s" % label)
+        failure = _run_together(ctx, [(target, build_result.resolved[target].runnable) for target in targets], spawn_cwd)
+    if failure == None:
+        return _conclude("passed", 0, "Ran %s" % label)
 
-    # The build succeeded and the program failed. Record that so the renderer
-    # reports a run failure rather than falling back to "Failed to build",
-    # which is what a failed status with no failure buckets otherwise means.
-    data["run"] = {"exit_code": code}
-    return _conclude("failed", code, "%s exited %d" % (failed_target, code))
+    # The build succeeded and a program failed or could not start. Record
+    # that so the renderer reports a run failure rather than falling back to
+    # "Failed to build", which is what a failed status with no failure
+    # buckets otherwise means.
+    data["run"] = {"exit_code": failure.code}
+    return _conclude("failed", failure.code, failure.text)
 
 run = task(
     show_task_options = True,
