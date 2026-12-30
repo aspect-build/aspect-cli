@@ -58,7 +58,7 @@ def rust_binary(name, rustc_env_files = [], version_key = "", crate_features = [
             "//conditions:default": [],
         }) + _LINK_FLAGS,
         crate_features = crate_features + ["bazel"],
-        **kwargs
+        **kwargs,
     )
 
 def rust_test(name, crate_features = [], **kwargs):
@@ -66,7 +66,7 @@ def rust_test(name, crate_features = [], **kwargs):
         name = name,
         crate_features = crate_features + ["bazel"],
         rustc_flags = ["-Copt-level=0"] + _LINK_FLAGS,
-        **kwargs
+        **kwargs,
     )
 
 def rust_library(name, rustc_env_files = [], version_key = "", crate_features = [], **kwargs):
@@ -107,7 +107,7 @@ def rust_library(name, rustc_env_files = [], version_key = "", crate_features = 
         }),
         crate_features = crate_features + ["bazel"],
         stamp = stamp,
-        **kwargs
+        **kwargs,
     )
 
 def rust_proc_macro(name, crate_features = [], **kwargs):
@@ -130,5 +130,5 @@ def rust_proc_macro(name, crate_features = [], **kwargs):
             "//conditions:default": [],
         }),
         crate_features = crate_features + ["bazel"],
-        **kwargs
+        **kwargs,
     )

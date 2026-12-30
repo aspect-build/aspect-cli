@@ -355,7 +355,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 output = inv.output_processor,
                 flags = inv.rc_flags + call_flags,
                 flag_origins = inv.rc_flag_origins + call_flag_origins,
-                *inv.patterns
+                *inv.patterns,
             )
         else:
             return inv.ctx.bazel.build(
@@ -369,7 +369,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 flags = inv.rc_flags + call_flags,
                 flag_origins = inv.rc_flag_origins + call_flag_origins,
                 aspects = aspects,
-                *inv.patterns
+                *inv.patterns,
             )
 
     handle = start_bazel(inv.ctx, "bazel " + inv.command, start)

@@ -68,5 +68,5 @@ def hashes(name, src, **kwargs):
     _hashes(
         name = name,
         src = src,
-        **kwargs
+        **kwargs,
     )

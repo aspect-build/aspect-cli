@@ -61,5 +61,5 @@ def multi_platform_brew_artifacts(
         version_file = version_file,
         formula = formula_name,
         additional_content = additional_content,
-        **kwargs
+        **kwargs,
     )

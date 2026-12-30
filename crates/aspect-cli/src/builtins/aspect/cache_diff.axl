@@ -155,7 +155,7 @@ def _invalidate_action_nodes(ctx: TaskContext, rc, endpoint_auth_flags: list, an
         stderr = ctx.std.fs.create(err_path),
         announce_version = False,
         announce_command = False,
-        *[anchor]
+        *[anchor],
     ).wait()
     timing["invalidate"] = time.monotonic() - _t
 
@@ -205,7 +205,7 @@ def _run_probe(ctx: TaskContext, patterns: list, anchor: str, rc, endpoint_auth_
         stderr = ctx.std.fs.create(err_path),
         announce_version = announce_version,
         announce_command = announce_command,
-        *patterns
+        *patterns,
     ).wait()
     if dummy:
         stop_dummy_executor(dummy)
@@ -275,7 +275,7 @@ def _build_missing_non_test(ctx: TaskContext, bazel_trait, patterns: list, rc, e
         stderr = ctx.std.fs.create(err_path),
         announce_version = announce_version,
         announce_command = announce_command,
-        *patterns
+        *patterns,
     )
     bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
     status = build.wait()
