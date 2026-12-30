@@ -42,28 +42,31 @@ jobs:
           key: ${{ runner.os }}-cargo-launcher-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-launcher-
-      # The tests run cargo from outside the checkout, where rustup would
-      # otherwise pick the runner's default toolchain, not rust-toolchain.toml's.
       - name: Install Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
+        run: rustup toolchain install
       # The published aspect-cli artifacts are named after the Rust target triple
       # (e.g. aspect-cli-x86_64-unknown-linux-musl). LLVM_TRIPLE is baked into
       # the launcher at compile time via build.rs. In production the launcher is
       # always cross-compiled to musl by Bazel, so LLVM_TRIPLE is correct. Here
       # we build with plain cargo on a gnu runner, which would bake in
       # x86_64-unknown-linux-gnu and cause the artifact lookup to fail. Building
-      # with --target x86_64-unknown-linux-musl replicates the production value.
+      # for x86_64-unknown-linux-musl (CARGO_BUILD_TARGET) replicates the
+      # production value.
       - name: Install musl toolchain (Linux only)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
-          echo "CARGO_TARGET_ARGS=--target x86_64-unknown-linux-musl" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl" >> "$GITHUB_ENV"
       - uses: ./.github/actions/cargo-patch-crate
+      # The tests run this binary from directories outside the checkout, where
+      # neither rust-toolchain.toml nor .cargo/config.toml would apply to cargo.
       - name: Build launcher
-        run: cargo build -p aspect-launcher $CARGO_TARGET_ARGS
+        run: |
+          launcher=$(cargo build -p aspect-launcher --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "aspect" and .executable != null) | .executable')
+          [ -x "$launcher" ] || { echo "FAIL: no aspect-launcher executable in cargo's output: '$launcher'"; exit 1; }
+          echo "LAUNCHER=$launcher" >> "$GITHUB_ENV"
       # ── Test 1: Unpinned first run ────────────────────────────────────────────
       # Fresh cache, no version.axl → must query the releases API and download
       # the latest stable (non-prerelease) release.
@@ -71,7 +74,7 @@ jobs:
         run: |
           mkdir -p /tmp/axl-test
           output=$(cd /tmp/axl-test && ASPECT_DEBUG=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -q "querying releases API (no hint cached)" \
             || { echo "FAIL: expected 'no hint cached' API query"; exit 1; }
@@ -83,7 +86,7 @@ jobs:
       - name: "Test 2: Warm cache skips API"
         run: |
           output=$(cd /tmp/axl-test && ASPECT_DEBUG=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -q "found in cache" \
             || { echo "FAIL: expected cache hit"; exit 1; }
@@ -102,7 +105,7 @@ jobs:
               os.utime(p, (0, 0))  # epoch = definitely stale
           "
           output=$(cd /tmp/axl-test && ASPECT_DEBUG=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -q "querying releases API (hint is stale)" \
             || { echo "FAIL: expected stale hint message"; exit 1; }
@@ -121,7 +124,7 @@ jobs:
               os.utime(os.path.join(hint_dir, f), (0, 0))
           "
           output=$(cd /tmp/axl-test && ASPECT_DEBUG=1 GITHUB_TOKEN=invalid \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -q "API error, falling back to stale cached tag" \
             || { echo "FAIL: expected stale fallback message"; exit 1; }
@@ -133,7 +136,7 @@ jobs:
           printf 'version("2026.38.30")\n' > /tmp/axl-test-pinned/.aspect/version.axl
           touch /tmp/axl-test-pinned/MODULE.bazel
           output=$(cd /tmp/axl-test-pinned && ASPECT_DEBUG=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -q 'pinned to tag "v2026.38.30", skipping API' \
             || { echo "FAIL: expected pinned tag message"; exit 1; }
@@ -145,7 +148,7 @@ jobs:
       - name: "Test 6: Pinned version cache hit"
         run: |
           output=$(cd /tmp/axl-test-pinned && ASPECT_DEBUG=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -q "found in cache" \
             || { echo "FAIL: expected cache hit"; exit 1; }
@@ -161,7 +164,7 @@ jobs:
           printf 'version("2026.38.30")\n' > /tmp/axl-test-debug/.aspect/version.axl
           touch /tmp/axl-test-debug/MODULE.bazel
           output=$(cd /tmp/axl-test-debug && ASPECT_DEBUG=1 ASPECT_DEBUG_CLI=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           echo "$output" | grep -qE "^downloading .* file aspect-cli-debug-" \
             || { echo "FAIL: expected to download the -debug- artifact"; exit 1; }
@@ -174,7 +177,7 @@ jobs:
       - name: "Test 8: Without ASPECT_DEBUG_CLI the primary binary is used"
         run: |
           output=$(cd /tmp/axl-test-debug && ASPECT_DEBUG=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1) || true
+            "$LAUNCHER" version 2>&1) || true
           echo "$output"
           if echo "$output" | grep -q "aspect-cli-debug-"; then
             echo "FAIL: ASPECT_DEBUG alone must not select the debug variant"; exit 1
@@ -191,7 +194,7 @@ jobs:
           # Unlike the tests above, the exit status matters here: the fallback has to
           # leave the launcher working, so this must not be swallowed with `|| true`.
           if ! output=$(cd /tmp/axl-test-nodebug && ASPECT_DEBUG=1 ASPECT_DEBUG_CLI=1 \
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p aspect-launcher $CARGO_TARGET_ARGS -- version 2>&1); then
+            "$LAUNCHER" version 2>&1); then
             echo "$output"
             echo "FAIL: launcher should succeed via fallback"; exit 1
           fi
