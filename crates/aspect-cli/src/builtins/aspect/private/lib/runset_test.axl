@@ -252,6 +252,19 @@ def _test_a_stopped_member_is_not_checked(_ctx):
     start.started("//api")
     _eq("once started it is checked again", _kinds(start.advance(_checks({"//api": [(True, "")]}).check)), [("ready", "//api"), ("start", "//web")])
 
+def _test_a_stopped_ready_member_stays_ready(_ctx):
+    """A ready member that a restart stopped and could not start again stays
+    ready, so what waits for it still starts."""
+    clock = _clock()
+    start = runset_start.new([
+        run_target("//api"),
+        run_target("//web", after = ["//api"]),
+    ], clock.now, watching = True)
+    start.advance(_no_checks)
+    start.started("//api")
+    start.stopped("//api")
+    _eq("the web starts", _kinds(start.advance(_no_checks)), [("start", "//web")])
+
 def _test_http_target(_ctx):
     _eq("host, port and path", readiness.http_target("http://localhost:8081/healthz?x=1"), ("localhost:8081", "localhost:8081", "/healthz?x=1"))
     _eq("the default port and path", readiness.http_target("http://example.test"), ("example.test:80", "example.test", "/"))
@@ -362,6 +375,7 @@ _UNIT_TESTS = [
     _test_a_timeout_during_a_check_gives_the_failure_before_it,
     _test_restart_checks_again_until_ready,
     _test_a_stopped_member_is_not_checked,
+    _test_a_stopped_ready_member_stays_ready,
     _test_http_target,
     _test_status_code,
     _test_command_check,

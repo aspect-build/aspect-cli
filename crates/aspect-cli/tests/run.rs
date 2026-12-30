@@ -1906,3 +1906,74 @@ fn run_runs_a_runset_of_commands_without_building() {
         format!("hello from {}", canonical(ws.root()).display())
     );
 }
+
+/// A runset may run one target as two members, each with its own `args`:
+/// one build, both run, and under `--watch` a rebuild that changes the
+/// target reruns both.
+#[test]
+fn run_runs_one_target_as_two_runset_members() {
+    let declare = r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_target("//:t", name = "first", args = ["--first"]),
+    run_target("//:t", name = "second", args = ["--second"], after = ["first"]),
+)"#;
+    let args = |runs: &[HashMap<String, String>]| {
+        let mut args: Vec<String> = runs.iter().map(|run| run["args"].clone()).collect();
+        args.sort();
+        args
+    };
+
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(declare);
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 1, "{stderr}");
+    assert_eq!(
+        args(&ws.runs()),
+        ["[--from-rule][--first]", "[--from-rule][--second]"],
+        "{stderr}"
+    );
+
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(declare);
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    session.wait_for_runs(2);
+    session.cli.wait_until("both exits", |stderr| {
+        stderr.contains("progress=first exited with code 0")
+            && stderr.contains("progress=second exited with code 0")
+    });
+    session.ws.write("data.txt", "data 2");
+    let runs = session.wait_for_runs(4);
+    assert_eq!(
+        args(&runs[2..]),
+        ["[--from-rule][--first]", "[--from-rule][--second]"],
+        "{runs:#?}"
+    );
+    assert!(
+        runs[2..].iter().all(|run| run["data"] == "data 2"),
+        "{runs:#?}"
+    );
+    let (status, stderr, _) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
+/// Under `--watch`, a runset of commands alone builds nothing, starts each
+/// command once what it waits for is ready, and Ctrl-C stops them.
+#[test]
+fn run_watch_runs_a_runset_of_commands_without_building() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("prep", ["sh", "-c", "sleep 0.3; echo prep > \"$RUN_LOG.prep\""], once = True),
+    run_command("side", ["sh", "-c", "cat \"$RUN_LOG.prep\" > \"$RUN_LOG.side\"; echo $$ >> \"$RUN_LOG.side\"; exec sleep 120"], after = ["prep"]),
+)"#,
+    );
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    let side = session.ws.state().join("runs.log.side");
+    session.cli.wait_until("side's start", |_| {
+        std::fs::read_to_string(&side).is_ok_and(|s| s.lines().count() == 2)
+    });
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 0, "{stderr}");
+    let side = std::fs::read_to_string(&side).expect("side ran");
+    let lines: Vec<&str> = side.lines().collect();
+    assert_eq!(lines[0], "prep", "side started after prep was ready");
+    assert!(!is_running(lines[1]), "side was stopped: {stderr}");
+}
