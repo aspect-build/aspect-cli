@@ -3,7 +3,6 @@ name = "orion-core"
 description = "Orion's language-agnostic pipeline: walk, configuration, directives, scheduling, merge, index, resolve, loads and output modes."
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true

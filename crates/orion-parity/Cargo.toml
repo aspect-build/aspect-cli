@@ -3,7 +3,6 @@ name = "orion-parity"
 description = "Parity harness for Orion: runs BUILD generation cases against the reference generators' expected output."
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true

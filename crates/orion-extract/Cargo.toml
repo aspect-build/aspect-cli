@@ -3,7 +3,6 @@ name = "orion-extract"
 description = "Orion's extraction engine: native extractors and query kinds over source files, with a content-keyed cache."
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
