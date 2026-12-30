@@ -66,6 +66,8 @@ pub(crate) fn parse_file_lossily(
     )
 }
 
+/// [`parse_file`] and [`parse_file_lossily`], `lossy` saying which, for
+/// `path` and each file it imports.
 fn parse_rc_file(
     path: &Path,
     workspace_root: &Path,
@@ -95,7 +97,10 @@ fn parse_rc_file(
     sources.push(canonical.clone());
 
     let read = if lossy {
-        std::fs::read(&canonical).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        std::fs::read(&canonical).map(|bytes| {
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        })
     } else {
         std::fs::read_to_string(&canonical)
     };

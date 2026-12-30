@@ -774,33 +774,33 @@ impl Bazelrc {
             .flat_map(|opts| opts.iter().map(|o| o.value.as_str()))
     }
 
-    /// Each section's option values of the rc files Bazel reads in `root`
-    /// for `startup_flags`, the sections in name order and each as
-    /// written; each file read alone, so one that is missing or cannot be
-    /// read or parsed costs only its own (Bazel would fail on it), and a
-    /// byte that is not UTF-8 only itself ([`parse::parse_file_lossily`]).
-    /// For what they hide, never to run with.
+    /// The option values of the rc files Bazel reads in `root` for
+    /// `startup_flags`, one group for each file's section: the files in the
+    /// order Bazel reads them, each one's sections in name order, each as
+    /// written. Each file is read alone, so one that is missing costs only
+    /// its own, and one that fails to parse (as only the CLI may: a
+    /// version-gated import, a relative path) only what follows where it
+    /// failed, an option it left waiting for its value pairing with no
+    /// other file's. A byte that is not UTF-8 in a value costs only itself
+    /// ([`parse::parse_file_lossily`]). For what they hide, never to run
+    /// with.
     pub fn values_by_section_leniently<S: AsRef<str>>(
         root: &Path,
         startup_flags: &[S],
     ) -> Vec<Vec<String>> {
-        let files = discover::discover_rc_files_leniently(root, startup_flags);
-        let mut sections: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        for path in files {
+        let mut groups = vec![];
+        for path in discover::discover_rc_files_leniently(root, startup_flags) {
             let (mut sources, mut options, mut stack) = (vec![], HashMap::new(), vec![]);
-            if parse::parse_file_lossily(&path, root, &mut sources, &mut options, &mut stack)
-                .is_err()
-            {
-                continue;
-            }
-            for (section, opts) in options {
+            // What was read before a failure is kept.
+            let _ = parse::parse_file_lossily(&path, root, &mut sources, &mut options, &mut stack);
+            let sections: std::collections::BTreeMap<_, _> = options.into_iter().collect();
+            groups.extend(
                 sections
-                    .entry(section)
-                    .or_default()
-                    .extend(opts.into_iter().map(|o| o.value));
-            }
+                    .into_values()
+                    .map(|opts| opts.into_iter().map(|o| o.value).collect()),
+            );
         }
-        sections.into_values().collect()
+        groups
     }
 
     /// Return the source file path for the given option.
@@ -5434,9 +5434,10 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         assert_eq!(opts[0].value, "--jobs=4");
     }
 
-    /// Every section's values, sections in name order and each as written;
-    /// a named file that is missing or cannot be parsed loses only its own,
-    /// and a byte that is not UTF-8 only itself.
+    /// Each file's sections' values, sections in name order and each as
+    /// written; a named file that is missing loses only its own, one that
+    /// fails to parse only what follows, and a byte that is not UTF-8 in a
+    /// value only itself, though a whole read, as rendering reads, fails.
     #[test]
     fn option_values_come_a_section_at_a_time_in_order() {
         let dir = make_workspace();
@@ -5448,25 +5449,26 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         .unwrap();
         fs::write(
             root.join("latin1.rc"),
-            b"# caf\xe9\nbuild --remote_header=x-api-key=L4tin1K3y99\n",
+            b"build --copt=caf\xe9 --remote_header=x-api-key=L4tin1K3y99\n",
         )
         .unwrap();
         let bad = root.join("bad.rc");
-        fs::write(&bad, "build --lost\nimport\n").unwrap();
+        fs::write(&bad, "build --kept\nimport\nbuild --lost\n").unwrap();
         let bazelrc = format!("--bazelrc={}", bad.display());
         let missing = format!("--bazelrc={}", root.join("missing.rc").display());
+        assert!(
+            Bazelrc::new(root, ISOLATE, &[]).is_err(),
+            "rendering reads strictly"
+        );
         let mut flags: Vec<&str> = ISOLATE.to_vec();
         flags.push(&bazelrc);
         flags.push(&missing);
-        assert!(
-            Bazelrc::new(root, &flags, &[]).is_err(),
-            "a whole read fails"
-        );
         assert_eq!(
             Bazelrc::values_by_section_leniently(root, &flags),
             vec![
                 vec![
                     "--jobs=4".to_string(),
+                    "--copt=caf\u{FFFD}".to_string(),
                     "--remote_header=x-api-key=L4tin1K3y99".to_string(),
                     "--after".to_string()
                 ],
@@ -5475,6 +5477,7 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
                     "x-api-key=CiK3yValue99".to_string()
                 ],
                 vec!["--remote_header".to_string()],
+                vec!["--kept".to_string()],
             ]
         );
     }
