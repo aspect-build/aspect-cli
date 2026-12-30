@@ -594,7 +594,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
