@@ -225,7 +225,9 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
     by what the rebuild changed of its own. Runs until Ctrl-C, the session's
     normal ending: the watched targets and any rebuild in flight are bound to
     the root, so they are already stopping; the loop waits for the targets
-    and returns 0."""
+    and returns 0. A successful build that leaves two of `targets` running
+    one program (`_same_target`) ends the task with exit 1 instead, every
+    target stopped."""
     ws = watch.new(ctx, rc = rc, local_repositories = True)
     label = _targets_label(targets)
     watched = [_watched_target(ctx, ph, ws, target, label, forward_args, spawn_cwd) for target in targets]
