@@ -12,13 +12,14 @@ started. They write to the CLI's stdout and stderr, so a program keeps its
 terminal, colours and all. A runset's members start in the order their
 `after` lists give (`runset_start.axl`), each once what it lists is ready.
 Without `--watch` the task ends once every member has exited; the first to
-exit non-zero, or to fail its `ready` check, stops the rest, and its exit
-code is the task's; one whose program cannot start (a bad `#!` line) stops
-the rest too, with exit 1. Under `--watch`, each target member has its own
-change detector and supervisor (see `watch_supervisor.axl`), so a rebuild
-restarts or updates only the members whose runfiles, outputs or launch
-settings it changed; a target member that cannot start is reported and
-starts after the next successful build."""
+exit non-zero stops the rest, and its exit code is the task's; one that
+exits 0 before it is ready, whose `ready` check times out, or whose program
+cannot start (a bad `#!` line) stops the rest too, with exit 1. Under
+`--watch`, each target member has its own change detector and supervisor
+(see `watch_supervisor.axl`), so a rebuild restarts or updates only the
+members whose runfiles, outputs or launch settings it changed; a target
+member that cannot start is reported and starts after the next successful
+build."""
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "drain_tick_ms", "finish_runs", "start_bazel")
@@ -696,7 +697,10 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
         if failure[0] == None and not ctx.cancellation.root.cancelled:
             handle(start.advance(lambda m: checks.probe(m.name, m.ready)))
         running = [child for name, child in children.items() if name not in codes]
-        if failure[0] != None:
+
+        # One spawned as Ctrl-C came is bound to a token of its own, which
+        # the Ctrl-C does not cancel.
+        if failure[0] != None or ctx.cancellation.root.cancelled:
             for child in running:
                 child.cancellation.cancel()
         if not running:
