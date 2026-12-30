@@ -5,12 +5,14 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - crates/aspect-home/**
       - crates/aspect-launcher/**
       - crates/aspect-telemetry/**
       - .cargo/**
       - patches/**
       - .github/actions/cargo-patch-crate/**
       - .github/workflows/launcher-integration-tests.yaml
+      - Cargo.lock
       - Cargo.toml
       - rust-toolchain.toml
   workflow_dispatch:
@@ -58,9 +60,10 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           echo "LAUNCHER_TARGET=x86_64-unknown-linux-musl" >> "$GITHUB_ENV"
       - uses: ./.github/actions/cargo-patch-crate
-      # The tests run this binary from directories outside the checkout, where
-      # neither rust-toolchain.toml nor .cargo/config.toml would apply to cargo.
+      # Built once inside the checkout, where rust-toolchain.toml and
+      # .cargo/config.toml apply; the tests run it from directories outside it.
       - name: Build launcher
+        shell: bash
         run: |
           launcher=$(cargo build -p aspect-launcher ${LAUNCHER_TARGET:+--target "$LAUNCHER_TARGET"} --message-format=json-render-diagnostics \
             | jq -r 'select(.reason == "compiler-artifact" and .target.name == "aspect" and .executable != null) | .executable')
