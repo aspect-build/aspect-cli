@@ -319,11 +319,14 @@ struct Stream {
 impl Stream {
     /// What of `pending` can be written: its whole lines, or all of it with
     /// `all`, or, past [`MAX_PENDING`] and `keep`, all but its last `keep`
-    /// shown bytes ([`before_shown`]), a secret (as written or as shown), an
-    /// escape or a character it would split held back too. What is held back
-    /// is no longer than [`MAX_PENDING`] and `keep` together, a secret across
-    /// that point aside, so a secret whose parts more than that keeps apart
-    /// (escapes, or control characters the files drop) can be split. The
+    /// shown bytes ([`before_shown`]) and at least its last `keep` bytes, a
+    /// secret (as written or as shown) or an escape it would split held back
+    /// too. A character it would split is held back, or at the line's start
+    /// written whole; an escape left open from the line's start is written
+    /// with all of it. What is held back is no longer than [`MAX_PENDING`] and
+    /// `keep` together, a secret or an escape across that point aside, so a
+    /// secret whose parts more than that keeps apart (escapes, or control
+    /// characters the files drop) can be split. The
     /// secrets the cut would split are found once, those that overlap as one
     /// ([`secret_spans`]); when the line begins with them, the cut is made
     /// after them instead, and a secret still arriving that overlaps the last
@@ -349,7 +352,9 @@ impl Stream {
             // whole.
             None if self.pending.len() > MAX_PENDING + keep => {
                 let floor = self.pending.len() - (MAX_PENDING + keep);
-                let at = before_shown(&self.pending, keep).max(floor);
+                let at = before_shown(&self.pending, keep)
+                    .min(self.pending.len() - keep)
+                    .max(floor);
                 // Past a character the line begins with, which can be
                 // written alone; an escape left open from its start can't.
                 let cut = match safe_cut(&self.pending, at) {
@@ -3573,12 +3578,16 @@ mod output_log_tests {
         line.push_str(&"\x1b[31m".repeat(fives));
         line.push_str(&"\x1b[m".repeat((escapes - 5 * fives) / 3));
         line.push_str("s3cr3t");
-        let (last, rest) = line.split_at(line.len() - 1);
+        let (head, last) = line.split_at(line.len() - 1);
         let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
         let (dir, mut log) = open_log(&["s3cr3tvalue"]);
-        let mut out = vec![];
-        for read in [last, rest, "value\n"] {
-            out.extend(r.push(read.as_bytes()));
+        let mut out = r.push(head.as_bytes());
+        assert!(out.is_empty(), "not past the limit yet");
+        let written = r.push(last.as_bytes());
+        assert_eq!(written, "é".as_bytes(), "the cut is after it");
+        out.extend(written);
+        out.extend(r.push(b"value\n"));
+        for read in [head, last, "value\n"] {
             log.push(read.as_bytes());
         }
         let out = String::from_utf8(out).unwrap();
@@ -3587,19 +3596,36 @@ mod output_log_tests {
     }
 
     #[test]
+    fn a_long_line_that_shows_nothing_holds_back_a_secrets_length_of_its_bytes() {
+        // The secret as written begins with the last escape's final byte.
+        let line = format!("{}\x1b[31m", "\x1b[32m".repeat(MAX_PENDING / 5 + 3));
+        let mut r = crate::out::LogRedactor::with(vec!["mypassword".into()]);
+        let mut out = r.push(line.as_bytes());
+        assert!(
+            !out.is_empty(),
+            "past the limit, an unended line is written"
+        );
+        out.extend(r.push(b"ypassword\n"));
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("ypassword"), "{:?}", &out[out.len() - 20..]);
+    }
+
+    #[test]
     fn a_long_line_of_escapes_holds_back_only_its_shown_text() {
-        // Escapes count for none of what is held back, so a line of them
-        // that shows less than a secret is written up to where its text
-        // begins, and one that shows nothing is written whole.
+        // Escapes count for none of the shown text held back, so a line of
+        // them that shows less than a secret is held from where its text
+        // begins, and one that shows nothing from its end; and at least a
+        // secret's length of its bytes is held, whole escapes.
         let colour = "\x1b[31m".repeat(MAX_PENDING / 5 + 10);
         assert_eq!(super::before_shown(colour.as_bytes(), 10), colour.len());
         let line = format!("{colour}s3cr");
         assert_eq!(super::before_shown(line.as_bytes(), 10), colour.len());
         let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
         let mut out = r.push(line.as_bytes());
+        let held = "\x1b[31m".repeat(2);
         assert_eq!(
             out,
-            colour.as_bytes(),
+            &colour.as_bytes()[..colour.len() - held.len()],
             "what could begin the secret is held"
         );
         out.extend(r.push(b"3tvalue\n"));
