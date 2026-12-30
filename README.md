@@ -57,7 +57,7 @@ Most commands work in any Bazel workspace with no setup. `lint`, `format`, `gaze
 | Command | What it does |
 |---|---|
 | [`aspect build`, `aspect test`](https://aspect.build/docs/cli/tasks/build_test) | Build and test, with retries, the failure summary, coverage and `--watch` |
-| [`aspect run`](https://aspect.build/docs/cli/tasks/run) | Build and run a binary, with `--watch` |
+| [`aspect run`](https://aspect.build/docs/cli/tasks/run) | Build and run one binary or several side by side, with `--watch` |
 | [`aspect lint`](https://aspect.build/docs/cli/tasks/lint) | Run [rules_lint](https://registry.bazel.build/modules/aspect_rules_lint) linters and by default fail only on errors in changed code |
 | [`aspect format`](https://aspect.build/docs/cli/tasks/format) | Run your formatter on the files you changed |
 | [`aspect gazelle`](https://aspect.build/docs/cli/tasks/gazelle) | Generate and update BUILD files |
