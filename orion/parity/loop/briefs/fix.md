@@ -70,7 +70,8 @@ Ignore its AXL load warnings. `cd` to the printed path, then run
 4. Run, each time-bounded: the tests of the crates you changed; then the whole
    gate, `python3 -I orion/parity/loop/loop.py bounded --timeout 2400 -- orion/ci.sh`,
    which runs every Orion crate test, all of tier 1 and the ratchet. The ratchet
-   must pass: no case recorded as passing may fail.
+   must pass: no case recorded as passing may fail, and every formatter corpus
+   case must pass.
 5. Commit on `{{branch}}` (check the branch first). Several commits are fine;
    each must build.
 

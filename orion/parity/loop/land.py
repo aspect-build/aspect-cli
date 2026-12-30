@@ -326,7 +326,7 @@ class Lander:
                 self.write_state(state)
                 self.commit(
                     list(looplib.BOOKKEEPING),
-                    "chore(orion): record parity after %s\n\nScoreboards, formatter ratchet and loop state at %s."
+                    "chore(orion): record parity after %s\n\nScoreboards and loop state at %s."
                     % (branch, fix_tip[:12]),
                 )
                 if self.push():
