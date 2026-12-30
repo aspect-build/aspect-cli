@@ -160,12 +160,12 @@ pub const FLAGS: &[(&str, Arity, Flag)] = &[
     ("gitignore", Arity::Bool, Flag::Core),
 ];
 
-/// The flags of Gazelle's `fix` and `update` commands, in v0.54.0 and the
-/// pinned reference v2.0.0-beta.3, that `aspect generate` has no equivalent
-/// for, each with how it takes its value, so [`migrate`] can tell them from
-/// flags Gazelle does not define: `-h` and `-help` are Go's flag package's,
-/// which prints the usage for them. They are not in [`FLAGS`], so the
-/// parity harness rejects them as Orion does.
+/// The flags of Gazelle's `fix` and `update` commands, in v0.54.0 and v2
+/// 2.0.0-beta.3 (the pinned reference's core), that `aspect generate` has
+/// no equivalent for, each with how it takes its value, so [`migrate`] can
+/// tell them from flags Gazelle does not define: `-h` and `-help` are Go's
+/// flag package's, which prints the usage for them. They are not in
+/// [`FLAGS`], so the parity harness rejects them as Orion does.
 pub const GAZELLE_ONLY_FLAGS: &[(&str, Arity)] = &[
     ("experimental_read_build_files_dir", Arity::Value),
     ("experimental_write_build_files_dir", Arity::Value),
@@ -253,8 +253,8 @@ const NAMING_CONVENTIONS: &[&str] = &["", "go_default_library", "import", "impor
 /// How a root directive meets the rule's value, for each key [`migrate`]
 /// writes a root directive of (see [`FLAGS`]), as the `Configure` methods
 /// of bazel-gazelle's configurers apply the directives, the same in v0.54.0
-/// and the pinned reference v2.0.0-beta.3 (the file of each is named
-/// below). A root `prefix` directive does not count for `go_prefix`: it
+/// and v2 2.0.0-beta.3, the pinned reference's core (the file of each is
+/// named below). A root `prefix` directive does not count for `go_prefix`: it
 /// replaces the prefix `-go_prefix` sets, in Gazelle and Orion alike, but
 /// the flag's prefix still picks the repositories under the main module
 /// (`CheckFlags`), so `go_prefix` is written beside it.

@@ -2,6 +2,7 @@
 
 `:gazelle` is the Gazelle v2 binary with every Gazelle-family reference language.
 `:aspect_gazelle` is the aspect-gazelle prebuilt release binary for the host.
+`//buildfmt` is the `build.Format` oracle the parity harness formats its output with.
 """
 
 load("@bazel_gazelle//:def.bzl", "gazelle_binary")

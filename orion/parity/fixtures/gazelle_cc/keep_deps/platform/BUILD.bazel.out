@@ -6,6 +6,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "platform",
     srcs = ["custom.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = select({
         "@platforms//os:android": [
             ":do_not_delete",  # keep
@@ -16,5 +17,4 @@ cc_library(
         ],
         "//conditions:default": ["//select:default"],
     }),
-    visibility = ["//visibility:public"],
 )

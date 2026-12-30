@@ -29,7 +29,8 @@ Steps:
    parser tables (`gentables.sh`) and renumber the rules in `reduce` in
    `src/parse.rs` (`rules.py OLD_PARSE_Y NEW_PARSE_Y`).
 4. Pin the `build.Format` oracle (`orion/parity/reference/buildfmt`) to the
-   release and read its facts from it: the rule tables, the rewrite
+   release, in its `go.mod` and in the `buildfmt` entry of the reference
+   toolchain's `versions.json`, and read its facts from it: the rule tables, the rewrite
    registrations and their file-type scopes, the file-name to file-type rules
    (checked against `build.Parse` on names that exercise every rule), the file
    types printed in the BUILD layout, the MODULE.bazel statement groupings and
@@ -304,6 +305,21 @@ def pin_oracle(entry):
     run(["go", "mod", "tidy"], cwd=sets.BUILDFMT_SRC)
 
 
+def pin_versions(entry):
+    """Records the release as the buildtools of the `buildfmt` entry of the
+    reference toolchain's versions.json, which its build.sh checks the build
+    against."""
+    path = os.path.join(sets.BUILDFMT_SRC, "..", "versions.json")
+    with open(path) as f:
+        text = f.read()
+    start = text.index('"buildfmt": {')
+    end = text.index("\n    }", start)
+    block = text[start:end]
+    for key in ("module", "version", "commit"):
+        block = re.sub(r'("%s": )"[^"]*"' % key, lambda m: m.group(1) + json.dumps(entry[key]), block, count=1)
+    write(path, text[:start] + block + text[end:])
+
+
 def import_testdata(repo, commit):
     if os.path.isdir(TESTDATA):
         shutil.rmtree(TESTDATA)
@@ -391,6 +407,7 @@ def main():
         )
 
     pin_oracle(entry)
+    pin_versions(entry)
     oracle = sets.build_buildfmt(sets.DEFAULT_WORK)
     facts = json.loads(run([oracle, "-facts", sets.buildtools_dir()]).stdout)
     check_file_types(oracle, facts)

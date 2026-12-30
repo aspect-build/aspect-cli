@@ -7,9 +7,9 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "deps_index",
     srcs = ["app.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         "@external//first:lib",
         "@priority//high:example",
     ],
-    visibility = ["//visibility:public"],
 )

@@ -2,7 +2,7 @@
 # Builds every reference generator pinned in versions.json and prints their paths as
 # JSON on stdout:
 #
-#   {"key": ..., "platform": ..., "dir": ..., "binaries": {"gazelle": ..., "aspect_gazelle": ...}}
+#   {"key": ..., "platform": ..., "dir": ..., "binaries": {"gazelle": ..., "aspect_gazelle": ..., "buildfmt": ...}}
 #
 # Binaries are copied into a content-addressed cache,
 # ${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-reference/<sha256 of versions.json>/<platform>/,
@@ -57,12 +57,12 @@ cleanup() {
 trap cleanup EXIT
 cd "$here"
 
-"${bazel[@]}" build "${flags[@]}" //:gazelle //:aspect_gazelle >&2
+"${bazel[@]}" build "${flags[@]}" //:gazelle //:aspect_gazelle //buildfmt >&2
 info="$("${bazel[@]}" info "${flags[@]}" "${quiet[@]}" execution_root release)"
-files="$("${bazel[@]}" cquery "${flags[@]}" "${quiet[@]}" --output=files '//:gazelle + //:aspect_gazelle')"
+files="$("${bazel[@]}" cquery "${flags[@]}" "${quiet[@]}" --output=files '//:gazelle + //:aspect_gazelle + //buildfmt')"
 graph="$("${bazel[@]}" mod graph "${quiet[@]}" --output=json --depth=1)"
 buildtools="$("${bazel[@]}" mod show_repo "${quiet[@]}" --base_module=gazelle \
-    --output=streamed_jsonproto @com_github_bazelbuild_buildtools)"
+    --output=streamed_jsonproto @com_github_bazel_contrib_buildtools_v10)"
 prebuilts="$("${bazel[@]}" mod show_repo "${quiet[@]}" --output=streamed_jsonproto \
     @aspect_gazelle_darwin_amd64 @aspect_gazelle_darwin_arm64 \
     @aspect_gazelle_linux_amd64 @aspect_gazelle_linux_arm64)"
@@ -107,6 +107,7 @@ def repo_attrs(line):
 
 _, attrs = repo_attrs(buildtools.splitlines()[0])
 check("gazelle buildtools", refs["gazelle"]["buildtools"]["version"], attrs.get("version"))
+check("buildfmt buildtools", refs["buildfmt"]["buildtools"]["version"], attrs.get("version"))
 
 for line in prebuilts.splitlines():
     name, attrs = repo_attrs(line)
@@ -115,7 +116,9 @@ for line in prebuilts.splitlines():
 
 outputs = files.split()
 gazelle = os.path.join(execroot, next(f for f in outputs if f.endswith("/gazelle")))
-aspect_gazelle = os.path.join(execroot, next(f for f in outputs if not f.endswith("/gazelle")))
+buildfmt = os.path.join(execroot, next(f for f in outputs if f.endswith("/buildfmt")))
+aspect_gazelle = os.path.join(
+    execroot, next(f for f in outputs if not f.endswith(("/gazelle", "/buildfmt"))))
 digest = hashlib.sha256(open(aspect_gazelle, "rb").read()).hexdigest()
 check(f"aspect_gazelle {platform} sha256", refs["aspect_gazelle"]["binaries"][platform]["sha256"], digest)
 
@@ -123,7 +126,7 @@ if errors:
     sys.exit("build.sh: the build does not match versions.json:\n  " + "\n  ".join(errors))
 
 binaries = {}
-for name, src in (("gazelle", gazelle), ("aspect_gazelle", aspect_gazelle)):
+for name, src in (("gazelle", gazelle), ("aspect_gazelle", aspect_gazelle), ("buildfmt", buildfmt)):
     dst = os.path.join(staging, name)
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o555)

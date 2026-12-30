@@ -5,17 +5,17 @@
       "target": "//:gazelle",
       "kind": "built from source: gazelle_binary(version = 2)",
       "languages": ["go", "proto", "visibility", "bzl_library", "python", "cc"],
-      "go_sdk": "1.24.12",
-      "rules_go": "0.59.0",
+      "go_sdk": "1.26.11",
+      "rules_go": "0.64.0",
       "components": [
         {
           "name": "gazelle",
           "bcr_module": "gazelle",
-          "version": "2.0.0-beta.3",
+          "version": "1.0.0-beta.2",
           "source": "https://github.com/bazel-contrib/bazel-gazelle",
-          "tag": "v2.0.0-beta.3",
-          "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
-          "archive_integrity": "sha256-Lzdo0cJX7mgCaAOX/63T2Eu38O46WUS5qBAYG6duUt8=",
+          "tag": "v1.0.0-beta.2",
+          "commit": "eaaba5f0b7c6e8cf63c81f972ac6316675b5b5bf",
+          "archive_integrity": "sha256-R7X5+fTo/5hrQETHEBPBc1xHGEOacliwg6aPBzmh5a8=",
           "languages": ["go", "proto", "visibility"],
           "extensions": [
             "@bazel_gazelle//language/go",
@@ -23,7 +23,7 @@
             "@bazel_gazelle//language/bazel/visibility (built as //language/defaults, its v2 replacement)"
           ],
           "api": "v2",
-          "declared_buildtools": "v0.0.0-20250930140053-2eb4fccefb52"
+          "declared_buildtools": "github.com/bazel-contrib/buildtools/v10 v10.3.0"
         },
         {
           "name": "bazel_skylib_gazelle_plugin",
@@ -67,9 +67,10 @@
         }
       ],
       "buildtools": {
-        "version": "v0.0.0-20250930140053-2eb4fccefb52",
-        "commit": "2eb4fccefb52eeea5cbae46bd145afc0dc625ad5",
-        "resolved_by": "Go MVS in the go_deps extension over every component's go.mod; build.sh checks it against the go_repository that Bazel resolves"
+        "module": "github.com/bazel-contrib/buildtools/v10",
+        "version": "v10.3.0",
+        "commit": "af3aa417e64763c30d32966d2234df4f5c83597c",
+        "resolved_by": "Go MVS in the go_deps extension over every component's go.mod; build.sh checks it against the go_repository that Bazel resolves. The components that import github.com/bazelbuild/buildtools get v1.0.0-rc.1, which Gazelle requires and which forwards to this module"
       }
     },
     "aspect_gazelle": {
@@ -102,7 +103,18 @@
       "buildtools": {
         "version": "v0.0.0-20260904073137-eaa4d125b423",
         "commit": "eaa4d125b4237660202c4c4624863e0de67a4d44",
-        "resolved_by": "the require in every aspect-gazelle go.mod at the commit (common, runner, language/js, language/kotlin, language/orion)"
+        "resolved_by": "the require in every aspect-gazelle go.mod at the commit (common, runner, language/js, language/kotlin, language/orion)",
+        "normalized_by": "buildfmt: the harness reformats each BUILD file the binary writes with it"
+      }
+    },
+    "buildfmt": {
+      "target": "//buildfmt",
+      "kind": "built from source: buildfmt/, buildtools' build.Format",
+      "buildtools": {
+        "module": "github.com/bazel-contrib/buildtools/v10",
+        "version": "v10.3.0",
+        "commit": "af3aa417e64763c30d32966d2234df4f5c83597c",
+        "resolved_by": "buildfmt/go.mod, through the same go_deps extension as the gazelle binary; it is the release crates/starlark-cst/tools/buildtools.json syncs"
       }
     }
   }

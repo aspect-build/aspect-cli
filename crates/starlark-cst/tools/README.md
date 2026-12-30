@@ -20,7 +20,9 @@ python3 -I crates/starlark-cst/tools/sync.py v10.3.0
 replaces the synced release in the ledger, lists the upstream changes the
 ledger does not review, regenerates the parser tables for a new grammar, pins
 the `build.Format` oracle (`orion/parity/reference/buildfmt`) to the release,
-generates `buildifier.axl` from it, imports the release's `build/testdata`,
+in its `go.mod` and in the reference toolchain's `versions.json` (the parity
+harness also formats aspect-gazelle's output with it), generates
+`buildifier.axl` from it, imports the release's `build/testdata`,
 settles the formatter sets at the release and runs the corpus test, writing its
 failures in the agent loop's groups format. See the script's docstring for the
 steps. Port each listed upstream commit's mechanism changes in Rust and review

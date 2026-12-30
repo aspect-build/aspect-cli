@@ -6,6 +6,6 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "erase",
     srcs = ["lib.cpp"],
-    implementation_deps = ["//second:lib"],
     visibility = ["//visibility:public"],
+    implementation_deps = ["//second:lib"],
 )

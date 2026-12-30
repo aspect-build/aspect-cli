@@ -9,9 +9,9 @@ cc_library(
     name = "dep",
     srcs = ["dep.cc"],
     hdrs = ["dep.h"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         ":do_not_delete",  # keep
         "//impl_dep",
     ],
-    visibility = ["//visibility:public"],
 )

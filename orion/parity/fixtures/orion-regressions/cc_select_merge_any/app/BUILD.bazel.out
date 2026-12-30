@@ -3,6 +3,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "a",
     srcs = ["a.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         "//lib:common",
     ] + select({
@@ -15,5 +16,4 @@ cc_library(
         ],
         "//conditions:default": [],
     }),
-    visibility = ["//visibility:public"],
 )

@@ -1,0 +1,14 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "buildfmt",
+    srcs = [
+        "facts.go",
+        "main.go",
+    ],
+    visibility = ["//:__pkg__"],
+    deps = [
+        "@com_github_bazel_contrib_buildtools_v10//build",
+        "@com_github_bazel_contrib_buildtools_v10//tables",
+    ],
+)

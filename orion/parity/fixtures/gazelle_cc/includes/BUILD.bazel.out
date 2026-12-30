@@ -31,29 +31,29 @@ cc_library(
 cc_library(
     name = "usage_direct",
     srcs = ["usage_direct.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         ":library",
         ":library_ext",
     ],
-    visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "usage_included_1",
     srcs = ["usage_included_1.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         ":library",
         ":library_ext",
     ],
-    visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "usage_included_2",
     srcs = ["usage_included_2.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         ":library",
         ":library_ext",
     ],
-    visibility = ["//visibility:public"],
 )

@@ -8,6 +8,7 @@ cc_library(
         "file1.cc",
         "file2.cc",
     ],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         "//shared:api",
     ] + select({
@@ -25,5 +26,4 @@ cc_library(
         ],
         "//conditions:default": [],
     }),
-    visibility = ["//visibility:public"],
 )

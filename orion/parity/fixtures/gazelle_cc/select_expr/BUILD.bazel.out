@@ -7,20 +7,20 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "generic_and_constrained",
     srcs = ["generic_and_constrained.cc"],
-    implementation_deps = ["//lib"],
     visibility = ["//visibility:public"],
+    implementation_deps = ["//lib"],
 )
 
 cc_library(
     name = "generic_and_default",
     srcs = ["generic_and_default.cc"],
-    implementation_deps = ["//lib"],
     visibility = ["//visibility:public"],
+    implementation_deps = ["//lib"],
 )
 
 cc_library(
     name = "only_default",
     srcs = ["only_default.cc"],
-    implementation_deps = ["//lib"],
     visibility = ["//visibility:public"],
+    implementation_deps = ["//lib"],
 )

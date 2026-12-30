@@ -17,7 +17,11 @@
 //!   (v2's `gazelle_binary` always adds `defaults`), unless the arguments already
 //!   pass `-lang`.
 //! - `aspect-gazelle` cases run the `aspect_gazelle` binary with `-bzlmod` and
-//!   `ENABLE_LANGUAGES` from the case environment, or from its languages.
+//!   `ENABLE_LANGUAGES` from the case environment, or from its languages. That
+//!   binary links an older buildtools than the one release Orion formats as, so
+//!   each file it writes is then formatted again with the manifest's `buildfmt`,
+//!   the `build.Format` oracle at that release
+//!   ([`format_as_synced_buildtools`]). A diff it prints is left as printed.
 //!
 //! Skipped: cases with a recorded `reference_skew`, `generated_rules` cases (the
 //! binary has no generate-only mode), `gazelle-v1` cases (no v1 binary is built),
@@ -26,10 +30,11 @@
 //! bug to fix, or a skew to record in `orion/parity/import/sources.json`.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -46,6 +51,7 @@ const COMMANDS: &[&str] = &["update", "fix", "update-repos", "help"];
 pub struct ReferenceEngine {
     gazelle: PathBuf,
     aspect_gazelle: PathBuf,
+    buildfmt: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +63,7 @@ struct Manifest {
 struct Binaries {
     gazelle: PathBuf,
     aspect_gazelle: PathBuf,
+    buildfmt: PathBuf,
 }
 
 impl ReferenceEngine {
@@ -83,6 +90,7 @@ impl ReferenceEngine {
         for bin in [
             &manifest.binaries.gazelle,
             &manifest.binaries.aspect_gazelle,
+            &manifest.binaries.buildfmt,
         ] {
             if !bin.is_file() {
                 bail!("reference binary {} does not exist", bin.display());
@@ -91,6 +99,7 @@ impl ReferenceEngine {
         Ok(ReferenceEngine {
             gazelle: manifest.binaries.gazelle,
             aspect_gazelle: manifest.binaries.aspect_gazelle,
+            buildfmt: manifest.binaries.buildfmt,
         })
     }
 
@@ -193,10 +202,87 @@ impl Engine for ReferenceEngine {
             Ok(home) => home,
             Err(e) => return failure(format!("creating HOME: {e}")),
         };
-        match self.command(input, home.path()) {
-            Ok(cmd) => run_bounded(cmd, TIMEOUT),
-            Err(reason) => failure(format!("skipped case reached run: {reason}")),
+        let cmd = match self.command(input, home.path()) {
+            Ok(cmd) => cmd,
+            Err(reason) => return failure(format!("skipped case reached run: {reason}")),
+        };
+        if input.reference != "aspect-gazelle" {
+            return run_bounded(cmd, TIMEOUT);
         }
+        let before = match stamps(input.root) {
+            Ok(before) => before,
+            Err(e) => return failure(format!("listing the case tree: {e:#}")),
+        };
+        let mut out = run_bounded(cmd, TIMEOUT);
+        if let Err(e) = format_as_synced_buildtools(&self.buildfmt, input.root, &before) {
+            out.exit_code = -1;
+            out.stderr
+                .push_str(&format!("orion-parity: formatting with buildfmt: {e:#}\n"));
+        }
+        out
+    }
+}
+
+/// Each regular file under `root`, but in `.git`, by path, with its size and
+/// modification time.
+fn stamps(root: &Path) -> Result<BTreeMap<PathBuf, (u64, SystemTime)>> {
+    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, (u64, SystemTime)>) -> Result<()> {
+        for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            if ty.is_dir() && entry.file_name() != ".git" {
+                walk(&entry.path(), out)?;
+            } else if ty.is_file() {
+                let meta = entry.metadata()?;
+                out.insert(entry.path(), (meta.len(), meta.modified()?));
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    walk(root, &mut out)?;
+    Ok(out)
+}
+
+/// Formats each file under `root` that is new or changed since `before` (see
+/// [`stamps`]) with `buildfmt`, as a BUILD file, so that the reference's output
+/// is formatted as the synced buildtools release formats it. Every file a
+/// Gazelle run writes is a BUILD file, formatted whole by its own buildtools;
+/// one that buildfmt does not parse is left as written.
+fn format_as_synced_buildtools(
+    buildfmt: &Path,
+    root: &Path,
+    before: &BTreeMap<PathBuf, (u64, SystemTime)>,
+) -> Result<()> {
+    let written: Vec<PathBuf> = stamps(root)?
+        .into_iter()
+        .filter(|(path, stamp)| before.get(path) != Some(stamp))
+        .map(|(path, _)| path)
+        .collect();
+    if written.is_empty() {
+        return Ok(());
+    }
+    let mut batch = String::new();
+    for path in &written {
+        let path = path.to_str().context("a non-UTF-8 path")?;
+        batch.push_str(&format!("BUILD\t{path}\t{path}\n"));
+    }
+    let mut child = Command::new(buildfmt)
+        .arg("-batch")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("running {}", buildfmt.display()))?;
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(batch.as_bytes())?;
+    // Exit code 1 only says that some file did not parse; it is left as written.
+    match child.wait()?.code() {
+        Some(0 | 1) => Ok(()),
+        _ => bail!("{} failed", buildfmt.display()),
     }
 }
 
@@ -396,6 +482,7 @@ mod tests {
         let engine = ReferenceEngine {
             gazelle: "/g".into(),
             aspect_gazelle: "/a".into(),
+            buildfmt: "/f".into(),
         };
         let no_env = BTreeMap::new();
         let langs = strings(&["proto", "go"]);
@@ -451,6 +538,33 @@ mod tests {
         let mut generated = input("gazelle-v2", &langs, &[], &no_env);
         generated.oracle = Oracle::GeneratedRules;
         assert!(engine.plan(&generated).is_err());
+    }
+
+    #[test]
+    fn formats_only_the_files_a_run_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("case");
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("BUILD.bazel"), "untouched\n").unwrap();
+        fs::write(root.join("pkg/BUILD.bazel"), "old\n").unwrap();
+        // Stands in for buildfmt -batch: writes each OUTPUT as NAME, then the input.
+        let buildfmt = tmp.path().join("buildfmt");
+        fs::write(
+            &buildfmt,
+            "#!/bin/sh\nwhile IFS=\"$(printf '\\t')\" read -r name in out; do\n  { echo \"$name\"; cat \"$in\"; } > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\ndone\n",
+        )
+        .unwrap();
+        fs::set_permissions(&buildfmt, fs::Permissions::from_mode(0o755)).unwrap();
+        let before = stamps(&root).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(root.join("pkg/BUILD.bazel"), "new\n").unwrap();
+        fs::write(root.join("pkg/BUILD"), "created\n").unwrap();
+        format_as_synced_buildtools(&buildfmt, &root, &before).unwrap();
+        let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
+        assert_eq!(read("BUILD.bazel"), "untouched\n");
+        assert_eq!(read("pkg/BUILD.bazel"), "BUILD\nnew\n");
+        assert_eq!(read("pkg/BUILD"), "BUILD\ncreated\n");
     }
 
     #[test]

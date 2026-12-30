@@ -917,8 +917,8 @@
         "binary_language": "go",
         "source": {
           "repo": "https://github.com/bazel-contrib/bazel-gazelle",
-          "version": "2.0.0-beta.3",
-          "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
+          "version": "1.0.0-beta.2",
+          "commit": "eaaba5f0b7c6e8cf63c81f972ac6316675b5b5bf",
           "files": [
             "language/go/kinds.go"
           ]
@@ -1101,8 +1101,8 @@
         "binary_language": "proto",
         "source": {
           "repo": "https://github.com/bazel-contrib/bazel-gazelle",
-          "version": "2.0.0-beta.3",
-          "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
+          "version": "1.0.0-beta.2",
+          "commit": "eaaba5f0b7c6e8cf63c81f972ac6316675b5b5bf",
           "files": [
             "language/proto/kinds.go"
           ]
@@ -1215,8 +1215,8 @@
         "binary_language": "defaults",
         "source": {
           "repo": "https://github.com/bazel-contrib/bazel-gazelle",
-          "version": "2.0.0-beta.3",
-          "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
+          "version": "1.0.0-beta.2",
+          "commit": "eaaba5f0b7c6e8cf63c81f972ac6316675b5b5bf",
           "files": [
             "language/defaults/lang.go"
           ]

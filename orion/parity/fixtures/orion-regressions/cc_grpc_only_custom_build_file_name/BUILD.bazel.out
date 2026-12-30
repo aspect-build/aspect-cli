@@ -6,6 +6,6 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "cc_grpc_only_custom_build_file_name",
     srcs = ["use.cc"],
-    implementation_deps = ["//grpc_only:service_grpc"],
     visibility = ["//visibility:public"],
+    implementation_deps = ["//grpc_only:service_grpc"],
 )

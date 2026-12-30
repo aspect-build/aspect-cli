@@ -5,10 +5,10 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "cc_grpc_library_index_only",
     srcs = ["use.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         "//grpc_only:example_cc_grpc",
         "//proto_and_grpc:example_cc_grpc",
         "//proto_only:example_cc_proto",
     ],
-    visibility = ["//visibility:public"],
 )

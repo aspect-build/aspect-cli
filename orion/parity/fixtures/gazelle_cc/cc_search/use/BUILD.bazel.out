@@ -3,6 +3,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "use",
     srcs = ["use.cc"],
+    visibility = ["//visibility:public"],
     implementation_deps = [
         "//prefix",
         "//self",
@@ -10,5 +11,4 @@ cc_library(
         "//stripped_prefix_and_prefix",
         "//stripped_prefix_rel",
     ],
-    visibility = ["//visibility:public"],
 )

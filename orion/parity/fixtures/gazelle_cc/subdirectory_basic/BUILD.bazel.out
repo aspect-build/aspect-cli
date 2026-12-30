@@ -16,8 +16,8 @@ cc_library(
         "src/impl.h",
     ],
     hdrs = ["include/public.h"],
-    implementation_deps = ["//dep"],
     visibility = ["//visibility:public"],
+    implementation_deps = ["//dep"],
 )
 
 cc_test(

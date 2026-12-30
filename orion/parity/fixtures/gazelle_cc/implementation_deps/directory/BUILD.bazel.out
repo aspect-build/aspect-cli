@@ -6,7 +6,7 @@ cc_library(
     name = "directory",
     srcs = ["lib.c"],
     hdrs = ["lib.h"],
-    implementation_deps = ["//directory/impl_dep"],
     visibility = ["//visibility:public"],
     deps = ["//directory/dep"],
+    implementation_deps = ["//directory/impl_dep"],
 )

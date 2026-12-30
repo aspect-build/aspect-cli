@@ -1,6 +1,8 @@
 // Command buildfmt prints the bytes that buildtools' build.Format produces for
 // Starlark files. It is the oracle for the bazel-starlark crate: the formatter
-// corpus goldens are settled with it (orion/parity/buildfile/sets.py).
+// corpus goldens are settled with it (orion/parity/buildfile/sets.py). The
+// parity harness also formats each BUILD file the aspect-gazelle reference
+// writes with it, the //buildfmt binary of orion/parity/reference/build.sh.
 //
 // It builds against the buildtools release synced in
 // crates/starlark-cst/tools/buildtools.json, which go.mod pins. The parser is

@@ -18,7 +18,7 @@ cc_library(
     name = "lib",
     srcs = ["lib.c"],
     hdrs = ["lib.h"],
-    implementation_deps = [":impl_dep"],
     visibility = ["//visibility:public"],
     deps = [":dep"],
+    implementation_deps = [":impl_dep"],
 )
