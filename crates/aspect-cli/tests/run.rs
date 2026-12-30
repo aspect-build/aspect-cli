@@ -55,6 +55,10 @@ const WAIT_FOR_U: &str = "i=0\nwhile [ ! -e \"$RUN_LOG.u\" ] && [ $i -lt 100 ]; 
 /// Marks `//:u` started, for `WAIT_FOR_U`.
 const U_STARTED: &str = ": > \"$RUN_LOG.u\"\n";
 
+/// A script whose `#!` line names an interpreter that does not exist, so
+/// its program cannot start; see [`make_executable`].
+const CANNOT_START: &str = "#!/no/such/interpreter\n";
+
 /// `t.basil.json` for `RECORDING_TARGET`.
 const RULE: &str = r#"{"executable": "t.sh", "data": ["data.txt"], "args": ["--from-rule"], "env": {"RULE_ENV": "set"}}"#;
 
@@ -573,6 +577,70 @@ fn run_ends_with_the_targets_exit_code() {
     assert_eq!(ws.runs().len(), 1);
 }
 
+/// Make the workspace file `name` mode 755, so a script that cannot start
+/// fails on its `#!` line, not on its permissions.
+fn make_executable(ws: &Workspace, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(ws.root().join(name), std::fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|e| panic!("chmod {name}: {e}"));
+}
+
+/// `stderr` says, with no traceback, that `//:<name>`'s program could not
+/// start, naming its file.
+fn assert_could_not_start(stderr: &str, name: &str) {
+    let line = stderr
+        .lines()
+        .find(|l| l.contains("could not start"))
+        .unwrap_or_default();
+    assert!(line.contains(&format!("//:{name}: `")), "{stderr}");
+    assert!(
+        line.contains(&format!("/{name}` could not start: ")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+}
+
+/// A target whose program cannot start (a bad `#!` line) ends the task with
+/// exit 1 and an error naming the file, not a traceback.
+#[test]
+fn run_reports_a_target_that_cannot_start() {
+    let ws = Workspace::new(CANNOT_START);
+    make_executable(&ws, "t.sh");
+    let (status, stderr, _ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert_could_not_start(&stderr, "t");
+}
+
+/// `ws`'s config with a `build_end` hook that prints `HOLDING-AFTER-BUILD`
+/// and holds the task until Ctrl-C, so a test can press it after the build
+/// and before the target starts.
+fn hold_after_build(ws: &Workspace) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!(
+            "{config}    t.build_end.append(_hold)\n\ndef _hold(ctx, code):\n    print(\"HOLDING-AFTER-BUILD\")\n    ctx.cancellation.root.wait(timeout_ms = 30000)\n"
+        ),
+    );
+}
+
+/// Ctrl-C after the build, before the target starts, starts nothing and
+/// ends the task with exit 130. A program spawned after Ctrl-C is not bound
+/// to it, so a short one would run and end the task with its own code.
+#[test]
+fn run_starts_nothing_after_ctrl_c_once_the_build_is_done() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    hold_after_build(&ws);
+    let mut session = ws.start(&["run", "//:t"]);
+    session.cli.wait_until("the build's end", |stderr| {
+        stderr.contains("HOLDING-AFTER-BUILD")
+    });
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("Cancelled run task (exit 130)"), "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
 /// A target that does not build is not run.
 #[test]
 fn run_of_a_target_that_does_not_build_runs_nothing() {
@@ -834,22 +902,15 @@ fn run_stops_the_other_targets_when_one_fails() {
     assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
 }
 
-/// A target whose program cannot start (a bad `#!` line) ends a run of
-/// several targets with exit 1, says which file failed, rather than a
-/// traceback, and stops the others.
+/// A target whose program cannot start ends a run of several with exit 1
+/// and an error naming the file, and stops the targets started before it.
 #[test]
 fn run_stops_the_other_targets_when_one_cannot_start() {
-    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n"))
-        .with_u("#!/no/such/interpreter\n");
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n")).with_u(CANNOT_START);
+    make_executable(&ws, "u.sh");
     let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
     assert_eq!(status.code(), Some(1), "{stderr}");
-    let line = stderr
-        .lines()
-        .find(|l| l.contains("could not start"))
-        .unwrap_or_default();
-    assert!(line.contains("//:u: `"), "{stderr}");
-    assert!(line.contains("/u` could not start: "), "{stderr}");
-    assert!(!stderr.contains("Traceback"), "{stderr}");
+    assert_could_not_start(&stderr, "u");
     for run in ws.runs() {
         assert!(!is_running(&run["pid"]), "//:t was stopped: {stderr}");
     }
@@ -1637,4 +1698,28 @@ fn run_watch_starts_nothing_after_ctrl_c_during_a_restart() {
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// Under `--watch`, a target whose program cannot start is reported, the
+/// others run, and the watch goes on: once its script is fixed, the rebuild
+/// starts it.
+#[test]
+fn run_watch_starts_a_target_that_could_not_start_once_fixed() {
+    let ws = Workspace::new(CANNOT_START).with_u(RECORDING_U);
+    make_executable(&ws, "t.sh");
+    let mut session = ws.start(&["run", "//:t", "//:u", "--watch"]);
+    session
+        .cli
+        .wait_until("//:t's error", |stderr| stderr.contains("could not start"));
+    assert_could_not_start(&session.cli.stderr, "t");
+    let runs = session.wait_for_runs(1);
+    assert_eq!(names(&runs), ["u"], "{runs:#?}");
+
+    session.ws.write("t.sh", RECORDING_TARGET);
+    let runs = session.wait_for_runs(2);
+    assert_eq!(runs[1]["name"], "t", "{runs:#?}");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
