@@ -234,7 +234,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
     unrunnable = []
     for w in watched:
         resolved = build_result.resolved[w.target]
-        w.current[0] = resolved.runnable
+        w.current[0] = resolved.runnable if build_result.status.success else None
         if build_result.status.success and resolved.runnable != None:
             w.detector.capture_baseline(resolved.runnable, report = build_result.report)
             w.supervisor.restart()
@@ -316,7 +316,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         for index in range(len(watched)):
             w = watched[index]
             resolved = build_result.resolved[w.target]
-            w.current[0] = resolved.runnable
+            w.current[0] = resolved.runnable if build_status.success else None
 
             # The child may have exited or a protocol client may have
             # connected during the synchronous rebuild. Establish a sources

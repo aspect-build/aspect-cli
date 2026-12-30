@@ -123,6 +123,11 @@ def config(ctx: ConfigContext):
 
     /// Start `aspect <args>` in the workspace's `sub` directory.
     fn start(self, args: &[&str]) -> Session {
+        self.start_with_env(args, &[])
+    }
+
+    /// `start`, with `env` set as well.
+    fn start_with_env(self, args: &[&str], env: &[(&str, &str)]) -> Session {
         let state = self.state();
         let cli = Cli::spawn(
             common::aspect_command()
@@ -139,6 +144,7 @@ def config(ctx: ConfigContext):
                 .env("TMPDIR", state.join("tmp"))
                 .env("DO_NOT_TRACK", "1")
                 .env("RUN_LOG", state.join("runs.log"))
+                .envs(env.iter().copied())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null()),
         );
@@ -1022,4 +1028,56 @@ fn run_watch_reruns_only_the_target_whose_runfiles_changed() {
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.builds(), 3, "{stderr}");
     assert_eq!(ws.runs().len(), 4, "{stderr}");
+}
+
+/// Under `--watch`, a failed rebuild leaves no target anything to start,
+/// even one that built in it: when `//:t`'s required protocol connection
+/// times out after a rebuild that failed on `//:u` alone, `//:t` switches to
+/// its fallback when it next starts, after the next successful build, not at
+/// once.
+#[test]
+fn run_watch_defers_a_switch_after_a_rebuild_another_target_failed() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n")).with_u(RECORDING_U);
+    ws.write(
+        "t.basil.json",
+        r#"{"executable": "t.sh", "data": ["data.txt"], "tags": ["supports_incremental_build_protocol", "ibazel_notify_changes"]}"#,
+    );
+    let mut session = ws.start_with_env(
+        &["run", "//:t", "//:u", "--watch"],
+        &[("ASPECT_WATCH_CONNECTION_TIMEOUT_MS", "8000")],
+    );
+    session.wait_for_runs(2);
+
+    std::fs::remove_file(session.ws.root().join("u.sh")).expect("removing u.sh");
+    session.cli.wait_until("the failed rebuild", |stderr| {
+        stderr.contains("progress=Build failed; watching for changes...")
+    });
+    session
+        .cli
+        .wait_until("the connection's timeout", |stderr| {
+            stderr.contains("connection failed; using ibazel")
+        });
+    assert!(
+        session
+            .cli
+            .stderr
+            .contains("//:t: incremental-build-protocol connection failed; using ibazel when the target next starts"),
+        "{}",
+        session.cli.stderr
+    );
+    let t_runs = |state: &Path| {
+        names(&runs(state))
+            .iter()
+            .filter(|name| **name == "t")
+            .count()
+    };
+    assert_eq!(t_runs(&session.ws.state()), 1, "{}", session.cli.stderr);
+
+    session.ws.write("u.sh", RECORDING_U);
+    let state = session.ws.state();
+    session
+        .cli
+        .wait_until("//:t's restart", |_| t_runs(&state) == 2);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
 }
