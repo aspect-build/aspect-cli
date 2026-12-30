@@ -10,7 +10,10 @@
 //! alike:
 //!
 //! - `reference`: the pinned reference binary with the case's arguments and
-//!   environment, as `tier2 settle` runs it, on a fresh copy of the tree;
+//!   environment, as `tier2 settle` runs it, on a fresh copy of the tree; what
+//!   an aspect-gazelle run writes is then formatted as the synced buildtools
+//!   release formats it, as the settle run's is, after the timed run
+//!   ([`crate::reference::Reformat`]);
 //! - `orion` `cold`: Orion on a fresh copy, with an empty extraction cache;
 //! - `orion` `warm`: Orion on another fresh copy at the same path, with the
 //!   cache the cold run saved. A fresh copy has new inodes, so every file is
@@ -55,7 +58,7 @@ use super::tier2_dir;
 use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput};
 use crate::orion::OrionEngine;
-use crate::reference::ReferenceEngine;
+use crate::reference::{ReferenceEngine, Reformat};
 use crate::repos::Repos;
 
 /// What `tier2 bench` runs.
@@ -309,10 +312,12 @@ impl Bench<'_> {
 
     fn reference(&self, s: &Scenario<'_>, root: &Path) -> Result<Measured> {
         let engine = self.reference.expect("located when the tool is selected");
+        let input = self.input(root);
         let cmd = engine
-            .command(&self.input(root), self.home)
+            .command(&input, self.home)
             .map_err(|e| anyhow::anyhow!("{}: the reference cannot run it: {e}", self.rc.id))?;
-        self.measure(s, root, cmd)
+        let reformat = engine.reformat(&input)?;
+        self.measure(s, root, cmd, reformat)
     }
 
     fn orion(&self, s: &Scenario<'_>, root: &Path, cache: &Path) -> Result<Measured> {
@@ -333,13 +338,19 @@ impl Bench<'_> {
         if self.timings {
             cmd.env(orion_axl::timing::ENV, "1");
         }
-        self.measure(s, root, cmd)
+        self.measure(s, root, cmd, None)
     }
 
     /// Runs `cmd` (which must clear its environment, as both tools' commands
-    /// do) under `/usr/bin/time -l` and compares the tree with the expected
-    /// BUILD files.
-    fn measure(&self, s: &Scenario<'_>, root: &Path, cmd: Command) -> Result<Measured> {
+    /// do) under `/usr/bin/time -l`, then `reformat`, untimed, and compares the
+    /// tree with the expected BUILD files.
+    fn measure(
+        &self,
+        s: &Scenario<'_>,
+        root: &Path,
+        cmd: Command,
+        reformat: Option<Reformat>,
+    ) -> Result<Measured> {
         let mut timed = Command::new("/usr/bin/time");
         timed
             .arg(if cfg!(target_os = "macos") {
@@ -366,6 +377,11 @@ impl Bench<'_> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let rusage = Rusage::parse(&stderr);
         let exit_code = output.status.code().unwrap_or(-1);
+        if let Some(reformat) = reformat {
+            reformat
+                .apply()
+                .with_context(|| format!("{}: formatting the reference's output", self.rc.id))?;
+        }
         let got = super::tree::build_files(root)?;
         let mismatches = case::compare(&s.want, &got, s.recipe.exit_code, exit_code).len();
         let timings = stderr.find("generate timings (ms):").map(|at| {

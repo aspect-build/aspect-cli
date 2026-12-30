@@ -19,9 +19,8 @@
 //! - `aspect-gazelle` cases run the `aspect_gazelle` binary with `-bzlmod` and
 //!   `ENABLE_LANGUAGES` from the case environment, or from its languages. That
 //!   binary links an older buildtools than the one release Orion formats as, so
-//!   each file it writes is then formatted again with the manifest's `buildfmt`,
-//!   the `build.Format` oracle at that release
-//!   ([`format_as_synced_buildtools`]). A diff it prints is left as printed.
+//!   each BUILD file it writes is then formatted again with the manifest's
+//!   `buildfmt`, the `build.Format` oracle at that release ([`Reformat`]).
 //!
 //! Skipped: cases with a recorded `reference_skew`, `generated_rules` cases (the
 //! binary has no generate-only mode), `gazelle-v1` cases (no v1 binary is built),
@@ -34,11 +33,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::compare::is_build_file;
 use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput, EngineOutput};
 
@@ -176,6 +176,24 @@ impl ReferenceEngine {
         cmd.envs(input.env.iter().chain(plan.env.iter()));
         Ok(cmd)
     }
+
+    /// The step that formats what the reference writes on a case as the synced
+    /// buildtools release formats it, taken before the run, or `None` when the
+    /// reference already formats as that release (every reference but
+    /// `aspect-gazelle`).
+    pub fn reformat(&self, input: &EngineInput<'_>) -> Result<Option<Reformat>> {
+        if input.reference != "aspect-gazelle" {
+            return Ok(None);
+        }
+        let names = flag_values(input.arguments, "build_file_name");
+        let before = build_files(input.root, &names)?;
+        Ok(Some(Reformat {
+            buildfmt: self.buildfmt.clone(),
+            root: input.root.to_path_buf(),
+            names,
+            before,
+        }))
+    }
 }
 
 #[derive(Debug)]
@@ -206,15 +224,12 @@ impl Engine for ReferenceEngine {
             Ok(cmd) => cmd,
             Err(reason) => return failure(format!("skipped case reached run: {reason}")),
         };
-        if input.reference != "aspect-gazelle" {
-            return run_bounded(cmd, TIMEOUT);
-        }
-        let before = match stamps(input.root) {
-            Ok(before) => before,
-            Err(e) => return failure(format!("listing the case tree: {e:#}")),
+        let reformat = match self.reformat(input) {
+            Ok(reformat) => reformat,
+            Err(e) => return failure(format!("reading the case tree: {e:#}")),
         };
         let mut out = run_bounded(cmd, TIMEOUT);
-        if let Err(e) = format_as_synced_buildtools(&self.buildfmt, input.root, &before) {
+        if let Some(Err(e)) = reformat.map(Reformat::apply) {
             out.exit_code = -1;
             out.stderr
                 .push_str(&format!("orion-parity: formatting with buildfmt: {e:#}\n"));
@@ -223,67 +238,97 @@ impl Engine for ReferenceEngine {
     }
 }
 
-/// Each regular file under `root`, but in `.git`, by path, with its size and
-/// modification time.
-fn stamps(root: &Path) -> Result<BTreeMap<PathBuf, (u64, SystemTime)>> {
-    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, (u64, SystemTime)>) -> Result<()> {
+/// Formats the build files a reference run writes as the synced buildtools
+/// release formats them, for a reference that links another buildtools (see
+/// [`ReferenceEngine::reformat`]). It holds the bytes of the case tree's build
+/// files from before the run; [`Reformat::apply`] then formats, with `buildfmt`
+/// and as a BUILD file, each build file that is new or whose bytes changed.
+/// Every file a Gazelle run writes is a build file, formatted whole by its own
+/// buildtools.
+///
+/// A build file is one [`is_build_file`] names (`BUILD`, `BUILD.<anything>`)
+/// or one the case's `-build_file_name` flags name; `.bzl`, `WORKSPACE` and
+/// other files a run writes, such as `update-repos` output, are left as
+/// written.
+///
+/// Only the files the reference writes are formatted: a build file it leaves
+/// alone because its own buildtools considers it formatted stays as it is even
+/// when the synced release would format it differently, and what it prints to
+/// stdout, such as a `-mode=diff` diff, stays in its own layout.
+pub struct Reformat {
+    buildfmt: PathBuf,
+    root: PathBuf,
+    names: Vec<String>,
+    before: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+impl Reformat {
+    /// Formats the build files the run wrote. It fails when `buildfmt` does not
+    /// run, or does not parse one of them; the error carries its stderr, which
+    /// names each file.
+    pub fn apply(self) -> Result<()> {
+        let written: Vec<PathBuf> = build_files(&self.root, &self.names)?
+            .into_iter()
+            .filter(|(path, bytes)| self.before.get(path) != Some(bytes))
+            .map(|(path, _)| path)
+            .collect();
+        if written.is_empty() {
+            return Ok(());
+        }
+        let mut batch = String::new();
+        for path in &written {
+            let path = path.to_str().context("a non-UTF-8 path")?;
+            batch.push_str(&format!("BUILD\t{path}\t{path}\n"));
+        }
+        let mut child = Command::new(&self.buildfmt)
+            .arg("-batch")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("running {}", self.buildfmt.display()))?;
+        // Written on a thread so that buildfmt cannot stall on a full stderr pipe
+        // while this one waits to write its input.
+        let mut stdin = child.stdin.take().expect("piped");
+        let writer = std::thread::spawn(move || stdin.write_all(batch.as_bytes()));
+        let output = child.wait_with_output()?;
+        let wrote = writer.join().expect("the stdin writer panicked");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        match output.status.code() {
+            Some(0) => Ok(wrote.context("writing to buildfmt")?),
+            Some(1) => bail!("buildfmt cannot parse what the reference wrote:\n{stderr}"),
+            _ => bail!(
+                "{} failed ({}):\n{stderr}",
+                self.buildfmt.display(),
+                output.status
+            ),
+        }
+    }
+}
+
+/// The bytes of each build file under `root` (see [`Reformat`]), by path;
+/// `.git` and symlinks are not entered.
+fn build_files(root: &Path, names: &[String]) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    fn walk(dir: &Path, names: &[String], out: &mut BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
         for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
             let entry = entry?;
             let ty = entry.file_type()?;
-            if ty.is_dir() && entry.file_name() != ".git" {
-                walk(&entry.path(), out)?;
-            } else if ty.is_file() {
-                let meta = entry.metadata()?;
-                out.insert(entry.path(), (meta.len(), meta.modified()?));
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if ty.is_dir() && name != ".git" {
+                walk(&entry.path(), names, out)?;
+            } else if ty.is_file() && (is_build_file(&name) || names.iter().any(|n| *n == name)) {
+                let path = entry.path();
+                let bytes =
+                    fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                out.insert(path, bytes);
             }
         }
         Ok(())
     }
     let mut out = BTreeMap::new();
-    walk(root, &mut out)?;
+    walk(root, names, &mut out)?;
     Ok(out)
-}
-
-/// Formats each file under `root` that is new or changed since `before` (see
-/// [`stamps`]) with `buildfmt`, as a BUILD file, so that the reference's output
-/// is formatted as the synced buildtools release formats it. Every file a
-/// Gazelle run writes is a BUILD file, formatted whole by its own buildtools;
-/// one that buildfmt does not parse is left as written.
-fn format_as_synced_buildtools(
-    buildfmt: &Path,
-    root: &Path,
-    before: &BTreeMap<PathBuf, (u64, SystemTime)>,
-) -> Result<()> {
-    let written: Vec<PathBuf> = stamps(root)?
-        .into_iter()
-        .filter(|(path, stamp)| before.get(path) != Some(stamp))
-        .map(|(path, _)| path)
-        .collect();
-    if written.is_empty() {
-        return Ok(());
-    }
-    let mut batch = String::new();
-    for path in &written {
-        let path = path.to_str().context("a non-UTF-8 path")?;
-        batch.push_str(&format!("BUILD\t{path}\t{path}\n"));
-    }
-    let mut child = Command::new(buildfmt)
-        .arg("-batch")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("running {}", buildfmt.display()))?;
-    child
-        .stdin
-        .take()
-        .expect("piped")
-        .write_all(batch.as_bytes())?;
-    // Exit code 1 only says that some file did not parse; it is left as written.
-    match child.wait()?.code() {
-        Some(0 | 1) => Ok(()),
-        _ => bail!("{} failed", buildfmt.display()),
-    }
 }
 
 /// Runs `cmd`, killing it after `timeout`. Output is read on threads so a full
@@ -401,6 +446,31 @@ fn has_flag(args: &[String], name: &str) -> bool {
             || a.strip_prefix(name)
                 .is_some_and(|rest| rest.starts_with('='))
     })
+}
+
+/// The comma-separated values of every `-name` flag in `args` (`-name=v`,
+/// `-name v`, or with `--`), in order.
+fn flag_values(args: &[String], name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let Some(flag) = a.strip_prefix("--").or_else(|| a.strip_prefix('-')) else {
+            continue;
+        };
+        let value = match flag.strip_prefix(name) {
+            Some("") => args.next().map(String::as_str),
+            Some(rest) => rest.strip_prefix('='),
+            None => None,
+        };
+        out.extend(
+            value
+                .into_iter()
+                .flat_map(|v| v.split(','))
+                .filter(|v| !v.is_empty())
+                .map(String::from),
+        );
+    }
+    out
 }
 
 /// `args` with `flags` inserted after a leading subcommand, or in front.
@@ -540,31 +610,116 @@ mod tests {
         assert!(engine.plan(&generated).is_err());
     }
 
-    #[test]
-    fn formats_only_the_files_a_run_writes() {
+    /// A stand-in for `buildfmt -batch` at `dir/buildfmt`: writes each OUTPUT as
+    /// NAME followed by the input, and fails with exit 1 on an input that
+    /// holds `unparseable`, as buildfmt does on a syntax error.
+    fn fake_buildfmt(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
+        let buildfmt = dir.join("buildfmt");
+        fs::write(
+            &buildfmt,
+            r#"#!/bin/sh
+failed=0
+while IFS="$(printf '\t')" read -r name in out; do
+  if grep -q unparseable "$in"; then
+    echo "buildfmt: $in: syntax error" >&2
+    failed=1
+    continue
+  fi
+  { echo "$name"; cat "$in"; } > "$out.tmp" && mv "$out.tmp" "$out"
+done
+exit $failed
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&buildfmt, fs::Permissions::from_mode(0o755)).unwrap();
+        buildfmt
+    }
+
+    fn reformat_of(buildfmt: &Path, root: &Path, names: &[&str]) -> Reformat {
+        let names = strings(names);
+        Reformat {
+            buildfmt: buildfmt.to_path_buf(),
+            root: root.to_path_buf(),
+            before: build_files(root, &names).unwrap(),
+            names,
+        }
+    }
+
+    #[test]
+    fn formats_only_the_build_files_a_run_writes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("case");
         fs::create_dir_all(root.join("pkg")).unwrap();
         fs::write(root.join("BUILD.bazel"), "untouched\n").unwrap();
         fs::write(root.join("pkg/BUILD.bazel"), "old\n").unwrap();
-        // Stands in for buildfmt -batch: writes each OUTPUT as NAME, then the input.
-        let buildfmt = tmp.path().join("buildfmt");
-        fs::write(
-            &buildfmt,
-            "#!/bin/sh\nwhile IFS=\"$(printf '\\t')\" read -r name in out; do\n  { echo \"$name\"; cat \"$in\"; } > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\ndone\n",
-        )
-        .unwrap();
-        fs::set_permissions(&buildfmt, fs::Permissions::from_mode(0o755)).unwrap();
-        let before = stamps(&root).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        fs::write(root.join("pkg/BUCK"), "old\n").unwrap();
+        let buildfmt = fake_buildfmt(tmp.path());
+        let reformat = reformat_of(&buildfmt, &root, &["BUCK"]);
+        // Same size, and likely the same modification time: only the bytes tell.
         fs::write(root.join("pkg/BUILD.bazel"), "new\n").unwrap();
+        fs::write(root.join("pkg/BUCK"), "new\n").unwrap();
         fs::write(root.join("pkg/BUILD"), "created\n").unwrap();
-        format_as_synced_buildtools(&buildfmt, &root, &before).unwrap();
+        fs::write(root.join("pkg/deps.bzl"), "written\n").unwrap();
+        fs::write(root.join("WORKSPACE"), "written\n").unwrap();
+        reformat.apply().unwrap();
         let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
         assert_eq!(read("BUILD.bazel"), "untouched\n");
         assert_eq!(read("pkg/BUILD.bazel"), "BUILD\nnew\n");
+        assert_eq!(read("pkg/BUCK"), "BUILD\nnew\n");
         assert_eq!(read("pkg/BUILD"), "BUILD\ncreated\n");
+        assert_eq!(read("pkg/deps.bzl"), "written\n");
+        assert_eq!(read("WORKSPACE"), "written\n");
+    }
+
+    #[test]
+    fn a_written_file_buildfmt_cannot_parse_fails_naming_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("case");
+        fs::create_dir_all(&root).unwrap();
+        let buildfmt = fake_buildfmt(tmp.path());
+        let reformat = reformat_of(&buildfmt, &root, &[]);
+        fs::write(root.join("BUILD"), "unparseable\n").unwrap();
+        let err = format!("{:#}", reformat.apply().unwrap_err());
+        assert!(err.contains("cannot parse"), "{err}");
+        assert!(
+            err.contains(&format!("{}: syntax error", root.join("BUILD").display())),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_failing_buildfmt_reports_its_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("case");
+        fs::create_dir_all(&root).unwrap();
+        let buildfmt = tmp.path().join("buildfmt");
+        fs::write(
+            &buildfmt,
+            "#!/bin/sh\necho 'buildfmt: malformed batch line' >&2\nexit 2\n",
+        )
+        .unwrap();
+        fs::set_permissions(&buildfmt, fs::Permissions::from_mode(0o755)).unwrap();
+        let reformat = reformat_of(&buildfmt, &root, &[]);
+        fs::write(root.join("BUILD"), "x\n").unwrap();
+        let err = format!("{:#}", reformat.apply().unwrap_err());
+        assert!(err.contains("malformed batch line"), "{err}");
+    }
+
+    #[test]
+    fn reads_flag_values_in_either_form() {
+        let args = strings(&[
+            "update",
+            "-build_file_name=BUILD,BUILD.bazel",
+            "--build_file_name",
+            "BUCK",
+            "-build_file_names=x",
+        ]);
+        assert_eq!(
+            flag_values(&args, "build_file_name"),
+            ["BUILD", "BUILD.bazel", "BUCK"]
+        );
     }
 
     #[test]
