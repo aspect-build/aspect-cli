@@ -222,7 +222,8 @@ fn label_prop() -> serde_json::Value {
 
 /// The published tool surface. Read-only build data only: the API's
 /// org/profile/session management routes are deliberately not exposed. A
-/// mutating tool must not be added here: every entry is published `readOnlyHint`.
+/// mutating tool must not be added here: every entry is published with
+/// `tool_annotations`, which declares it read-only.
 fn tool_defs() -> &'static [ToolDef] {
     &[
         ToolDef {
@@ -709,10 +710,22 @@ impl BuildResultsServer {
     }
 }
 
-/// The `tools/list` response for a client that negotiated `version`.
+/// The annotations every tool is published with, one set for all of
+/// `tool_defs`:
 ///
-/// Every tool is annotated `readOnlyHint` so hosts can call it without a
-/// confirmation prompt; `tool_defs` holds read-only routes only.
+/// - `readOnlyHint: true`: no tool changes anything, so a host may call one
+///   without a confirmation prompt.
+/// - `openWorldHint: true`: results carry build logs and user- or CI-supplied
+///   metadata, text no one has vetted, so they are untrusted input to the
+///   calling agent.
+///
+/// `destructiveHint` and `idempotentHint` stay unset: the spec defines them only
+/// for tools that are not read-only.
+fn tool_annotations() -> ToolAnnotations {
+    ToolAnnotations::new().read_only(true).open_world(true)
+}
+
+/// The `tools/list` response for a client that negotiated `version`.
 ///
 /// Protocol 2026-07-28 requires `ttlMs` and `cacheScope` on list results, and
 /// a client on that version rejects a list without them, leaving the server
@@ -728,8 +741,7 @@ fn list_tools_result(version: Option<&ProtocolVersion>) -> ListToolsResult {
                 serde_json::Value::Object(map) => map,
                 _ => unreachable!("tool schemas are objects by construction"),
             };
-            Tool::new(def.name, def.description, Arc::new(schema))
-                .annotate(ToolAnnotations::new().read_only(true))
+            Tool::new(def.name, def.description, Arc::new(schema)).annotate(tool_annotations())
         })
         .collect();
     let result = ListToolsResult::with_all_items(tools);
@@ -948,16 +960,13 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_is_annotated_read_only() {
+    fn every_tool_carries_exactly_the_shared_annotations() {
         let json = serde_json::to_value(list_tools_result(None)).unwrap();
         let tools = json["tools"].as_array().unwrap();
         assert_eq!(tools.len(), tool_defs().len());
+        let expected = serde_json::json!({"readOnlyHint": true, "openWorldHint": true});
         for tool in tools {
-            assert_eq!(
-                tool["annotations"]["readOnlyHint"], true,
-                "{}",
-                tool["name"]
-            );
+            assert_eq!(tool["annotations"], expected, "{}", tool["name"]);
         }
     }
 
