@@ -276,14 +276,15 @@ def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str
         supervisor = supervisor,
     )
 
-def _stop_children(children) -> None:
+def _stop_children(children, exited_groups = False) -> None:
     """Stop each of `children` (`std.process.Child`) still running, and wait
-    for it. Every one is cancelled before any is waited for, so their grace
-    periods run at once."""
-    running = [child for child in children if child.try_wait() == None]
-    for child in running:
+    for it; with `exited_groups`, also what one that has exited left running
+    in its process group. Every one is cancelled before any is waited for,
+    so their grace periods run at once."""
+    stopping = [child for child in children if exited_groups or child.try_wait() == None]
+    for child in stopping:
         child.cancellation.cancel()
-    for child in running:
+    for child in stopping:
         child.wait()
 
 def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str | None, rc, hook_flags: list, announce_version: bool, announce_command: bool, distinct_targets: bool):
@@ -311,8 +312,10 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
     commands = {}
     exited_commands = {}
 
+    # As a supervisor does for a target, the watch's end stops what an
+    # exited command left in its process group.
     def stop_commands():
-        _stop_children(commands.values())
+        _stop_children(commands.values(), exited_groups = True)
 
     ctx.defer(stop_commands)
 

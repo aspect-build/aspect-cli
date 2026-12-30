@@ -1850,3 +1850,37 @@ fn run_watch_stops_checking_a_member_whose_restart_cannot_start() {
     );
     assert_eq!(names(&ws.runs()), ["u"], "//:t held back: {stderr}");
 }
+
+/// Under `--watch`, a session that ends on an error, not Ctrl-C, stops
+/// what an exited command member left in its process group, as it stops
+/// what an exited target left: here `//:t`'s required protocol connection
+/// times out.
+#[test]
+fn run_watch_stops_what_an_exited_command_left_running_when_it_ends() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n")).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("side", ["sh", "-c", "sleep 120 & echo $! > \"$RUN_LOG.side\""]),
+    run_target("//:t", after = ["side"]),
+)"#,
+    );
+    ws.write(
+        "t.basil.json",
+        r#"{"executable": "t.sh", "data": ["data.txt"], "tags": ["supports_incremental_build_protocol"]}"#,
+    );
+    let session = ws.start_with_env(
+        &["run", "dev", "--watch"],
+        &[("ASPECT_WATCH_CONNECTION_TIMEOUT_MS", "1000")],
+    );
+    let (status, stderr, ws) = session.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("//:t requires incremental-build-protocol"),
+        "{stderr}"
+    );
+    let side = std::fs::read_to_string(ws.state().join("runs.log.side")).expect("side ran");
+    let stopped = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        !is_running(side.trim())
+    });
+    assert!(stopped, "what side left was stopped: {stderr}");
+}
