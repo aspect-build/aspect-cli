@@ -516,7 +516,11 @@ with `process_group(0)`, so a Ctrl+C on the CLI does not reach it, and is
 bound to `cancellation = ctx.cancellation.new()`, so neither a stop nor the
 CLI's exit stops it. One backgrounded by an unmarked child keeps that child's
 pipe: at exit the CLI waits a bounded time for it, and then it dies when it
-next writes.
+next writes. A file given to `stdout(...)` or `stderr(...)` is the next
+spawned child's alone: the command closes its own handle on it once the child
+has it, so a task can spawn any number of commands with files of their own.
+Spawning the same command again fails, naming the stream, until it is given a
+new file or another value.
 
 **§18 Commands and their help.** What you type is a command. Every command
 is a task you can program, except the built-in commands (`describe`,
