@@ -73,7 +73,7 @@ cd <printed path> && cargo patch-crate
    in a brief (`holdout` in a picked group is that count).
 
    Group ids are stable: `orion-parity groups` hashes the dimensions and the
-   signature (FNV-1a), and formatter groups (`set,category,buildtools`) use the
+   signature (FNV-1a), and formatter groups (`set,category`) use the
    same hash. Formatter case ids are prefixed `buildfile/`.
 
 3. **Pick.** `loop.py pick -n <N> --groups <tick> [--exclude <in-flight id>]...`

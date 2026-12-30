@@ -17,7 +17,8 @@
 # limitations under the License.
 
 def get_binary(
-        target):
+        target,
+):
     """Get proper binary for test."""
     if "fix_load_for_packed_rules" in target:
         # #
@@ -44,6 +45,7 @@ def get_binary(
 
 for x in y:
     pass
+
 # after a one-line for
 
 # c35

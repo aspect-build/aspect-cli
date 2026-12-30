@@ -32,4 +32,8 @@ ts_project(
         "@//paths_per_group/test-helpers",
     ],
 )
-Z = {k: v for k, v in {"b": 1, "a": 2}.items()}
+
+Z = {k: v for k, v in {
+    "b": 1,
+    "a": 2,
+}.items()}

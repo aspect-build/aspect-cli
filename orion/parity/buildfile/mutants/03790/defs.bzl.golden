@@ -17,7 +17,9 @@ _PackageInfoSubjectFactory = struct(
     ),
 )
 
-def starlark_tests(name):  # last
+def starlark_tests(
+        name,  # last
+):
     if "staticcheck" not in GO_TOOLS:
         fail("Expected 'staticcheck' in 'GO_TOOLS', got: {}".format(GO_TOOLS))
     if GO_TOOLS["staticcheck"] != Label("@co_honnef_go_tools//cmd/staticcheck"):

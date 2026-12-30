@@ -7,8 +7,8 @@ Fetches each source in SOURCES at its pinned commit into `<work>/sources`, selec
 its Starlark files by name (see `is_starlark`), skipping `.git`, `vendor`,
 `node_modules` and `bazel-*` directories, symlinks, files over 64 KiB and files
 that are not UTF-8, keeps only the first file by path among files with identical
-contents and the same file type, settles every file with the buildtools oracle at
-every synced commit, drops files no commit parses, and writes the set to `<out>`
+contents and the same file type, settles every file with the buildtools oracle,
+drops files it does not parse, and writes the set to `<out>`
 (default `<work>/full/corpus`) with its manifest (see sets.py).
 
 The committed `corpus/` is the subset of this set that `minimise.py` keeps; this
@@ -67,7 +67,7 @@ def is_starlark(filename):
 
 
 def file_type(filename):
-    """The parser `build.Parse` picks at the default commit."""
+    """The parser `build.Parse` picks for a name `is_starlark` selects."""
     b = os.path.basename(filename).lower()
     if b.endswith(".oss"):
         b = b[:-4]
@@ -123,19 +123,18 @@ def main():
             seen.add((data, file_type(rel)))
             files.append((key + "/" + rel, os.path.join(root, rel), data))
 
-    settled = sets.settle_all(args.work, [(name, path) for name, path, _ in files])
+    settled = sets.settle(sets.build_buildfmt(args.work), [(name, path) for name, path, _ in files])
     sets.reset_dir(out)
     rows = []
     dropped = 0
     for name, _, data in files:
-        results = {c: settled[c][name] for c in sets.COMMITS}
-        if not sets.parses_somewhere(results):
+        if settled[name] is None:
             dropped += 1
             continue
-        row = sets.store_case(out, name, data, results)
+        row = sets.store_case(out, name, data, settled[name])
         row.update(seed="-", kinds="-")
         rows.append(row)
-    sets.write_manifest(out, sets.COMMITS, rows)
+    sets.write_manifest(out, rows)
     print("imported %d cases into %s (%d did not parse)" % (len(rows), out, dropped))
 
 

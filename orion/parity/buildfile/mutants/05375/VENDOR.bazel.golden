@@ -22,8 +22,8 @@ ts_project(
 npm_package(
     name = "generated_package_json",
     srcs = [
-        ":generated_package_json_lib",
         "package.json",
+        ":generated_package_json_lib",
     ],
     visibility = ["//:__pkg__"],
 )

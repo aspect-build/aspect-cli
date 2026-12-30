@@ -33,7 +33,7 @@ to `MAX_DIFF_LINES` lines a file and `MAX_DIFF_FILES` files a case.
 
 Formatter cases come from the bazel-starlark corpus test and are namespaced as
 `buildfile/<id>` so they cannot collide with parity case ids. Formatter groups
-use the dimensions `set,category,buildtools`, and their ids are computed with
+use the dimensions `set,category`, and their ids are computed with
 the same FNV-1a scheme as `orion-parity groups` (`group_id`).
 
 The loop state (`orion/parity/loop/state.json`, committed):
@@ -59,9 +59,8 @@ import re
 VERSION = 1
 PARK_AFTER = 3
 BUILDFILE_PREFIX = "buildfile/"
-BUILDFILE_DIMS = ["set", "category", "buildtools"]
+BUILDFILE_DIMS = ["set", "category"]
 PARITY_DIMS = ["suite", "shape", "kind", "attr"]
-DEFAULT_BUILDTOOLS = "2eb4fccefb52"
 MAX_DIFF_FILES = 3
 MAX_DIFF_LINES = 60
 
@@ -321,16 +320,6 @@ def parity_groups(groups, dims, areas):
     return out
 
 
-def _buildtools_of(case_id):
-    """The buildtools commit a formatter case is settled by: the `@<commit>`
-    suffix of a set case of another commit, else the default commit. Buildtools
-    testdata ids end in `@<file type>`, which is not a commit."""
-    tail = case_id.rsplit("@", 1)
-    if len(tail) == 2 and re.fullmatch(r"[0-9a-f]{12}", tail[1]):
-        return tail[1]
-    return DEFAULT_BUILDTOOLS
-
-
 def buildfile_cases_and_groups(results, areas):
     """Case and group entries for the formatter corpus test's results file."""
     cases = {}
@@ -349,7 +338,7 @@ def buildfile_cases_and_groups(results, areas):
         if r["status"] != "pass":
             for k in ("input", "golden", "category", "detail", "kinds"):
                 entry[k] = r[k]
-            sig = (r["id"].split("/", 1)[0], r["category"], _buildtools_of(r["id"]))
+            sig = (r["id"].split("/", 1)[0], r["category"])
             by_sig.setdefault(sig, []).append(cid)
         cases[cid] = entry
     rank, area = area_of(areas, {"source": "buildfile", "suite": "buildfile", "languages": ["starlark"]})

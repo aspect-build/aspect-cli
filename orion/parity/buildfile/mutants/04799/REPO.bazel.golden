@@ -3,10 +3,11 @@ ts_config(
     src = "tsconfig.test.json",
     visibility = [":__subpackages__"],
     deps = [
-        ":tsconfig",
         ":index.d.ts",
+        ":tsconfig",
     ],
 )
+
 Z = {k: v for k, v in {
     # keep
     "b": 1,

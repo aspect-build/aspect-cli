@@ -18,6 +18,6 @@ go_deps.module(
         "h1:pSgiaMZlXftHpm5L7V1+rVB+AZJydKsMxsQBIJw4PKk=",
     version =
         "v1.8.0",  # #
-# c450
+    # c450
 )
 # TODO: x

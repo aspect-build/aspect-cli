@@ -1,9 +1,9 @@
 package main
 
-// Facts about a buildtools commit that make up its formatting profile, for
-// crates/starlark-cst/tools/sync.py: the rule tables, read from the linked
-// `tables` package, and the policy the `build` package keeps in code, read from
-// its source with go/ast. A source shape the reader does not know is an error
+// Facts about the linked buildtools release that make up its formatting
+// profile, for crates/starlark-cst/tools/sync.py: the rule tables, read from the
+// linked `tables` package, and the policy the `build` package keeps in code,
+// read from its source with go/ast. A source shape the reader does not know is an error
 // naming the construct, so a change upstream surfaces instead of being misread.
 
 import (
@@ -20,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bazelbuild/buildtools/tables"
+	"github.com/bazel-contrib/buildtools/v10/tables"
 )
 
 type facts struct {

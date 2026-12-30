@@ -101,7 +101,7 @@ def sample_doc():
             {"id": "mutants/1/BUILD", "gating": True, "status": "fail", "category": "output differs (build)",
              "detail": "line 1", "input": "orion/parity/buildfile/mutants/1/BUILD.in",
              "golden": "orion/parity/buildfile/mutants/1/BUILD.golden", "kinds": ["quotes"]},
-            {"id": "mutants/2/x.bzl@eaa4d125b423", "gating": False, "status": "fail", "category": "output differs (bzl)",
+            {"id": "mutants/2/x.bzl", "gating": False, "status": "fail", "category": "output differs (bzl)",
              "detail": "line 2", "input": "i", "golden": "g", "kinds": []},
             {"id": "buildtools/golden/001.golden->001.golden@bzl", "gating": True, "status": "pass", "category": "",
              "detail": "", "input": "i", "golden": "g", "kinds": []},
@@ -245,12 +245,12 @@ class GroupsTest(unittest.TestCase):
 
     def test_document_orders_by_area_tier_holdout_gating_and_size(self):
         doc = sample_doc()
-        order = [(g["area"], g["id"] if g["source"] == "parity" else g["signature"][2]) for g in doc["groups"]]
+        order = [(g["area"], g["id"] if g["source"] == "parity" else g["signature"][1]) for g in doc["groups"]]
         self.assertEqual(
             order,
             [
-                ("formatter", looplib.DEFAULT_BUILDTOOLS),
-                ("formatter", "eaa4d125b423"),
+                ("formatter", "output differs (build)"),
+                ("formatter", "output differs (bzl)"),
                 ("core", "g-core"),
                 ("visibility", "g-vis"),
                 ("go", "g-go-big"),
@@ -273,12 +273,12 @@ class GroupsTest(unittest.TestCase):
 
 class PickTest(unittest.TestCase):
     def ids(self, out):
-        return [p["id"] if p["source"] == "parity" else p["signature"][2] for p in out["picked"]]
+        return [p["id"] if p["source"] == "parity" else p["signature"][1] for p in out["picked"]]
 
     def test_window_follows_language_order(self):
         doc = sample_doc()
         state = looplib.empty_state()
-        self.assertEqual(self.ids(looplib.pick(doc, state, 5)), [looplib.DEFAULT_BUILDTOOLS, "eaa4d125b423"])
+        self.assertEqual(self.ids(looplib.pick(doc, state, 5)), ["output differs (build)", "output differs (bzl)"])
         out = looplib.pick(doc, state, 10, window=0)
         self.assertEqual(self.ids(out)[2:], ["g-core", "g-vis", "g-go-big", "g-go-held"])
         self.assertEqual(out["window"], ["formatter", "core", "visibility", "go"])

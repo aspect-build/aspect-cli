@@ -19,7 +19,9 @@ x = (
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-def _known_imports_impl(ctx):  # last
+def _known_imports_impl(
+        ctx,  # last
+):
     args = ctx.actions.args()
 
     # c23

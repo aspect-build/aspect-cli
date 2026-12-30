@@ -8,4 +8,5 @@ is passed to go_repository_config as build_naming_conventions.
 """
 for x in y:
     pass
+
 # after a one-line for

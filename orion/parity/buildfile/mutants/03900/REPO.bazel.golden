@@ -6,6 +6,7 @@ load(
 
 for (a, b) in c:
     pass
+
 x = r'raw \d "q"' + """triple 'single' """  #
 
 collect_all(

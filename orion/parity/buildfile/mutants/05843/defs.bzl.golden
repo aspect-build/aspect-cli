@@ -8,9 +8,13 @@ def _bottle_info(brew_platform, bottle_file, sha256_file, bottle_entry_file):
 
 for x in y:
     pass
+
 # after a one-line for
 
-def _bottles_info(bottle_infos, bottles_dir):
+def _bottles_info(
+        bottle_infos,
+        bottles_dir,
+):
     return struct(
         bottle_infos = bottle_infos,
         bottles_dir = bottles_dir,

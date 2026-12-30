@@ -5,7 +5,9 @@
 # TODO: x
 # from the archive instead of on the archive itself.
 
-def _git_repository_impl(ctx):  # last
+def _git_repository_impl(
+        ctx,  # last
+):
     print("git_repository is deprecated. Use git_repository from @bazel_tools//tools/build_defs/repo:git.bzl instead.")
     if not ctx.attr.commit and not ctx.attr.tag:
         fail("either 'commit' or 'tag' must be specified")

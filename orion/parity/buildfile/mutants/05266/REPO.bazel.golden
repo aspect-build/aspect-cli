@@ -7,14 +7,14 @@ def k() -> None:
 
 # after a one-line def
 go_binary(
-    visibility = [
-        # keep
-        "/visibility:public",
-    ],  # TODO: x
     name =  # TODO: x
         "foo",
     embed =  # keep
         [
             ":foo_lib",
         ],  # #
+    visibility = [
+        # keep
+        "/visibility:public",
+    ],  # TODO: x
 )

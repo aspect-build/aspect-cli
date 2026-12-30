@@ -1,13 +1,13 @@
 go_library(
     name = "update",
     srcs = [
-        "fix.go",
         "diff.go",
+        "fix.go",
         "metaresolver.go",
-        "version.go",
         "print.go",
         "profiler.go",
         "update.go",
+        "version.go",
     ],
     importpath = "github.com/bazel-contrib/bazel-gazelle/v2/cmd/gazelle/update",
     visibility = ["//visibility:public"],

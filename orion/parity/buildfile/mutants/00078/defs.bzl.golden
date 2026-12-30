@@ -1,7 +1,10 @@
 """This module provides the macros for performing a release.
 """
 
-def release(name, targets):  # last
+def release(
+        name,
+        targets,  # last
+):
     """The release macro creates the artifact copier script.
 
     It's an executable script that copies all artifacts produced by the given
@@ -28,5 +31,5 @@ def release(name, targets):  # last
         tags = kwargs.pop("tags", []) + [
             "manual",  # keep
         ],
-        **kwargs
+        **kwargs,
     )

@@ -2,16 +2,10 @@
 // Starlark files. It is the oracle for the bazel-starlark crate: the formatter
 // corpus goldens are settled with it (orion/parity/buildfile/sets.py).
 //
-// It builds against each buildtools commit synced in
-// crates/starlark-cst/tools/buildtools.json: go.mod pins 2eb4fccefb52 (the
-// Gazelle v2 reference) and go.<commit>.mod each other commit. Select one with
-// `go build -modfile=FILE`. The sources import the buildtools module as
-// github.com/bazelbuild/buildtools; a commit whose module path differs builds
-// from a copy with the import path rewritten (orion/parity/buildfile/sets.py).
-//
-// The parser is chosen from the file name by build.Parse of the linked commit
-// (BUILD, WORKSPACE, MODULE.bazel, .bzl, otherwise default Starlark; later
-// commits add REPO.bazel, VENDOR.bazel and *.build.bazel).
+// It builds against the buildtools release synced in
+// crates/starlark-cst/tools/buildtools.json, which go.mod pins. The parser is
+// chosen from the file name by build.Parse (BUILD, WORKSPACE, MODULE.bazel,
+// REPO.bazel, VENDOR.bazel, *.build.bazel, .bzl, otherwise default Starlark).
 //
 // Usage:
 //
@@ -42,7 +36,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bazelbuild/buildtools/build"
+	"github.com/bazel-contrib/buildtools/v10/build"
 )
 
 func format(name, input string) ([]byte, error) {

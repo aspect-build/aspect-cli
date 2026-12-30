@@ -1,4 +1,6 @@
-def parse_go_deps_test_case(s):  # last
+def parse_go_deps_test_case(
+        s,  # last
+):
     """
     Parses a JSON test case spec into a test case struct.
 

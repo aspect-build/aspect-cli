@@ -1,11 +1,12 @@
 # TODO: x
 def wrapped_http_archive(
         # TODO: x
-        **kwargs):
+        **kwargs,
+):
     http_archive(
         #
         # keep
-        **kwargs
+        **kwargs,
     )
 
 T = "%s-%d" % ("x", 1)

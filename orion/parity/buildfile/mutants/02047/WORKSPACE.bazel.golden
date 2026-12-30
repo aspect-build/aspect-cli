@@ -16,7 +16,7 @@ npm_package(
         "//exports-js/bin:tsc",
         "//exports-js/lib:tsc",
         "//exports-js/lib2:tsc",  # keep
-    # #
+        # #
     ],
     visibility =  # keep
         ["//:__pkg__"],

@@ -1,7 +1,9 @@
 # note
 Y = [x * 2 for x in range(10) if x % 2 == 0]  # comprehension
 
-def _gazelle_compilation_tests_impl(module_ctx):  # last
+def _gazelle_compilation_tests_impl(
+        module_ctx,  # last
+):
     generated_repos = []
 
     for module in module_ctx.modules:

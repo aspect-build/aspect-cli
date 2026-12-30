@@ -1,4 +1,6 @@
-def goproxy_test_suite(name):  # last
+def goproxy_test_suite(
+        name,  # last
+):
     unittest.suite(
         name,
         is_pseudoversion_test,

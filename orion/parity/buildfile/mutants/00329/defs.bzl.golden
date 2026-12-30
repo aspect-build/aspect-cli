@@ -15,10 +15,11 @@
 
 def get_binary(
         # #
-        target):  # #
-    # note
-    # c625
-    # last
+        target,  # #
+        # note
+        # c625
+        # last
+):
     """Get proper binary for test."""
     if "fix_load_for_packed_rules" in target:
         return ":gazelle_with_language_load_for_packed_rules"

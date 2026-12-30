@@ -7,11 +7,14 @@ probe_consumer(
     #
     dep = "lib",
 )
+
 D = {
     "b": 1,  # b
     # before a
     "a": 2,
 }
+
 for x in y:
     pass
+
 # after a one-line for
