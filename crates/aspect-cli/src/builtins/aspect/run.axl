@@ -154,8 +154,12 @@ def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags
 def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, label: str, forward_args: list[str], spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
     """Spawn the watched `target` from its `Runnable`, as
     `watch_supervisor.watched_command` sets it up; None when the last build
-    left none. `label` names every target of the watch, for the progress
-    line; the stream line names `target` alone."""
+    left none, or once Ctrl-C has ended the watch: a restart that a rebuild
+    began before it would otherwise start the target again. `label` names
+    every target of the watch, for the progress line; the stream line names
+    `target` alone."""
+    if ctx.cancellation.root.cancelled:
+        return None
     if runnable == None:
         error(ctx.std, "Failed to determine the run entrypoint for %s." % target)
         return None

@@ -1081,3 +1081,24 @@ fn run_watch_defers_a_switch_after_a_rebuild_another_target_failed() {
     let (status, stderr, _ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
 }
+
+/// Under `--watch`, Ctrl-C while a rebuild restarts the target ends the
+/// watch without starting it again: the old process stops, and no new one
+/// runs.
+#[test]
+fn run_watch_starts_nothing_after_ctrl_c_during_a_restart() {
+    let ws = Workspace::new(&format!(
+        "{RECORDING_TARGET}trap ': > \"$RUN_LOG.stopping\"; sleep 1; exit 0' INT\nwhile :; do sleep 0.1; done\n"
+    ));
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+
+    session.ws.write("data.txt", "data 2");
+    let stopping = session.ws.state().join("runs.log.stopping");
+    session
+        .cli
+        .wait_until("the restart's stop", |_| stopping.exists());
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
