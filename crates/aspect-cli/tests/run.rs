@@ -834,6 +834,27 @@ fn run_stops_the_other_targets_when_one_fails() {
     assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
 }
 
+/// A target whose program cannot start (a bad `#!` line) ends a run of
+/// several targets with exit 1, says which file failed, rather than a
+/// traceback, and stops the others.
+#[test]
+fn run_stops_the_other_targets_when_one_cannot_start() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n"))
+        .with_u("#!/no/such/interpreter\n");
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    let line = stderr
+        .lines()
+        .find(|l| l.contains("could not start"))
+        .unwrap_or_default();
+    assert!(line.contains("//:u: `"), "{stderr}");
+    assert!(line.contains("/u` could not start: "), "{stderr}");
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+    for run in ws.runs() {
+        assert!(!is_running(&run["pid"]), "//:t was stopped: {stderr}");
+    }
+}
+
 /// Ctrl-C stops every target, and the run, failed by the interrupted
 /// targets' exits, reads `Cancelled`.
 #[test]

@@ -647,14 +647,19 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
     def begin(name):
         member = by_name[name]
         if member.target:
-            command = resolved[member.target].runnable.command(args = member.args, env = member.env, cwd = spawn_cwd)
-            children[name] = watch_supervisor.watched_command(command).spawn()
+            runnable = resolved[member.target].runnable
+            command = runnable.command(args = member.args, env = member.env, cwd = spawn_cwd)
+
+            # A failed spawn raises an untyped error: only `spawn` is inside
+            # the catch, so nothing else is caught with it.
+            err, child = catch(watch_supervisor.watched_command(command).spawn)
+            why = readiness.spawn_error(runnable.path, err) if err != None else None
         else:
             child, why = _spawn_command(ctx, member, root)
-            if child == None:
-                fail_with(1, "%s: %s" % (name, why))
-                return
-            children[name] = child
+        if child == None:
+            fail_with(1, "%s: %s" % (name, why))
+            return
+        children[name] = child
         start.started(name)
 
     def handle(events):
