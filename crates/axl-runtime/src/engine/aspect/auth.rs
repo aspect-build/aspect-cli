@@ -3019,7 +3019,7 @@ async fn send_ok(
     let resp = request.send().await.map_err(|e| {
         if e.is_timeout() {
             request_timed_out(what)
-        } else if e.is_connect() {
+        } else if never_connected(&e) {
             NotConnected {
                 what: what.to_owned(),
                 error: e,
@@ -3042,6 +3042,35 @@ async fn send_ok(
     Ok(resp)
 }
 
+/// Whether `e` is a request that never reached its host: the host's name did
+/// not resolve, or nothing took the connection, as on a machine that is
+/// offline. Not a TLS handshake that failed, which reqwest reports as a
+/// connect error too: a certificate the client does not trust is met again on
+/// the next try.
+fn never_connected(e: &reqwest::Error) -> bool {
+    e.is_connect() && !is_tls_failure(e)
+}
+
+/// Whether `e` failed in the TLS handshake. rustls's error reaches `e`'s chain
+/// wrapped in `io::Error`s, whose `source` skips what they wrap, so the walk
+/// goes into each `io::Error` rather than past it.
+fn is_tls_failure(e: &reqwest::Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(error) = cause {
+        if error.is::<rustls::Error>() {
+            return true;
+        }
+        cause = match error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(wrapped) => Some(wrapped),
+            None => error.source(),
+        };
+    }
+    false
+}
+
 /// No whole answer to the request named `what` within its timeout.
 #[derive(Debug, thiserror::Error)]
 #[error("{what} request timed out")]
@@ -3057,7 +3086,7 @@ fn request_timed_out(what: &str) -> anyhow::Error {
 }
 
 /// No connection to the host of the request named `what`, so nothing of it was
-/// sent.
+/// sent ([`never_connected`]).
 #[derive(Debug, thiserror::Error)]
 #[error("{what} request failed: {error}")]
 struct NotConnected {
@@ -3152,10 +3181,12 @@ struct OidcEndpoints {
     /// is `token` worth remembering
     /// ([`CredentialsEntry::issuer_token_endpoint`]).
     discovered: bool,
-    /// Why discovery got no answer, when it timed out or could not connect: the
-    /// fallback then stands in for a document the issuer may well serve, which
-    /// a refresh does not send its grant to ([`refresh_access_token`]). `None`
-    /// when the issuer answered, whatever it answered.
+    /// Why discovery got no answer, when it timed out, could not connect
+    /// ([`never_connected`]), or was answered with a server error or too many
+    /// requests (429): the fallback then stands in for a document the issuer
+    /// may well serve, which a refresh does not send its grant to
+    /// ([`refresh_access_token`]). `None` when the issuer answered otherwise,
+    /// whatever it answered.
     unanswered: Option<String>,
 }
 
@@ -3164,9 +3195,9 @@ struct OidcEndpoints {
 /// without assuming a URL layout, falling back to the conventional
 /// `{issuer}/oauth/{authorize,token}` when no usable discovery document is
 /// served or the request fails, which [`OidcEndpoints::discovered`] tells
-/// apart, and [`OidcEndpoints::unanswered`] tells a request that timed out or
-/// could not connect from an answer without a document. The discovery
-/// response's headers also identify the provider
+/// apart, and [`OidcEndpoints::unanswered`] tells a request that timed out,
+/// could not connect, or met a failing or busy issuer from an answer without
+/// a document. The discovery response's headers also identify the provider
 /// ([`IssuerKind::from_response_headers`]) whatever its status or body says; a
 /// request that gets no response at all leaves it [`IssuerKind::Oidc`]. Sent
 /// with `client` within `timeout`: [`DISCOVERY_TIMEOUT`], or less for a refresh
@@ -3182,8 +3213,9 @@ async fn resolve_oidc_endpoints(
         authorization_endpoint: String,
         token_endpoint: String,
     }
-    let unanswered =
-        |e: &reqwest::Error| (e.is_timeout() || e.is_connect()).then(|| transport_error_reason(e));
+    let unanswered = |e: &reqwest::Error| {
+        (e.is_timeout() || never_connected(e)).then(|| transport_error_reason(e))
+    };
     let resp = match client
         .get(format!("{issuer}/.well-known/openid-configuration"))
         .timeout(timeout)
@@ -3199,8 +3231,11 @@ async fn resolve_oidc_endpoints(
         }
     };
     let issuer_kind = IssuerKind::from_response_headers(resp.headers());
-    let mut cut_off = None;
-    if resp.status().is_success() {
+    let status = resp.status();
+    let mut cut_off = (status.is_server_error()
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS)
+        .then(|| format!("HTTP {status}"));
+    if status.is_success() {
         match resp.json::<Discovery>().await {
             // The discovery doc is server-controlled and drives where the
             // authorization code + PKCE verifier are sent, so require https on
@@ -3750,13 +3785,17 @@ impl RefreshFailure {
 /// (discovery, a tenant switch) get only what is left over. A refresh that
 /// cannot send a grant, or whose first grant times out, runs out of time
 /// ([`RefreshFailure::OutOfTime`]), which asks for another try. So does one
-/// whose discovery gets no answer (it times out or cannot connect) while no
+/// whose discovery gets no answer ([`OidcEndpoints::unanswered`]) while no
 /// token endpoint is known: the conventional one it would fall back to
 /// ([`resolve_oidc_endpoints`]) may not be the issuer's, and a grant refused
 /// there would ask for a login the session does not need. Where the issuer is
-/// known to serve the conventional one ([`serves_conventional_token_endpoint`]),
-/// the grant goes there. A tenant restore whose grant or tenant switch fails
-/// goes on to its next attempt while one may help ([`restore_default_tenant`]).
+/// known to have the tenant API ([`known_issuer_kind`]), which serves the
+/// conventional one, the grant goes there. A refresh also runs out of time
+/// when its remembered token endpoint is gone and discovery has no time or no
+/// answer to say where it went, and when its grant lands in another tenant and
+/// discovery has no time or no answer to say whether the issuer has the tenant
+/// API. A tenant restore whose grant or tenant switch fails goes on to its
+/// next attempt while one may help ([`restore_default_tenant`]).
 ///
 /// Its requests share one client, built here once: building one loads the
 /// system's root certificates, which no request's timeout covers
@@ -3784,26 +3823,27 @@ async fn refresh_access_token(
     .await;
     if let Some(why) = route.unanswered.take() {
         return Err(out_of_time(format!(
-            "token refresh not sent: OIDC discovery got no answer ({why}), so the issuer's \
-             token endpoint is not known"
+            "token refresh not sent: OIDC discovery got no usable answer ({why}), so the \
+             issuer's token endpoint is not known"
         )));
     }
     let mut refreshed = match refresh_with_grant(&client, entry, &route.token_url, client_id).await
     {
         Ok(refreshed) => refreshed,
         Err(e) if route.remembered && endpoint_gone(&e) => {
-            if !route.find_moved(&client, auth_domain, deadline).await {
-                return Err(refresh_failure(e));
+            match route.find_moved(&client, auth_domain, deadline).await {
+                Ok(true) => refresh_with_grant(&client, entry, &route.token_url, client_id)
+                    .await
+                    .map_err(refresh_failure)?,
+                Ok(false) => return Err(refresh_failure(e)),
+                Err(why) => return Err(out_of_time(why)),
             }
-            refresh_with_grant(&client, entry, &route.token_url, client_id)
-                .await
-                .map_err(refresh_failure)?
         }
         Err(e) => return Err(refresh_failure(e)),
     };
     if let Some(now) = tenant_moved(entry, &refreshed) {
         save_rotated(&refreshed.refresh_token);
-        if route.issuer_kind != IssuerKind::TenantApi && !route.asked_discovery {
+        if route.issuer_kind != IssuerKind::TenantApi && !route.discovery_answered {
             route
                 .look_for_tenant_api(&client, auth_domain, deadline)
                 .await?;
@@ -3854,17 +3894,18 @@ struct RefreshRoute {
     /// The token endpoint discovery found in the issuer's document, when the
     /// refresh ran discovery and got one.
     discovered_token_endpoint: Option<String>,
-    /// Whether the refresh asked discovery, which is what reads the issuer's
-    /// kind.
-    asked_discovery: bool,
+    /// Whether discovery answered the refresh, which is what reads the issuer's
+    /// kind: a discovery that got no answer ([`OidcEndpoints::unanswered`])
+    /// read nothing.
+    discovery_answered: bool,
     /// Whether `token_url` is the endpoint the credential remembers from an
     /// earlier discovery ([`CredentialsEntry::issuer_token_endpoint`]), which
     /// the issuer may have moved since.
     remembered: bool,
     /// Why discovery got no answer, when `token_url` is the conventional
     /// endpoint standing in for the document it did not get
-    /// ([`OidcEndpoints::unanswered`]) at an issuer not known to serve it
-    /// ([`serves_conventional_token_endpoint`]).
+    /// ([`OidcEndpoints::unanswered`]) at an issuer not known to have the
+    /// tenant API, which serves it there ([`known_issuer_kind`]).
     unanswered: Option<String>,
 }
 
@@ -3892,17 +3933,18 @@ impl RefreshRoute {
         let spare = time_for_grant(deadline)?;
         let endpoints =
             resolve_oidc_endpoints(client, auth_domain, spare.min(DISCOVERY_TIMEOUT)).await;
-        self.asked_discovery = true;
+        self.discovery_answered |= endpoints.unanswered.is_none();
         self.issuer_kind = self.issuer_kind.or(endpoints.issuer_kind);
         Ok(endpoints)
     }
 
-    /// Whether the issuer has the tenant API after all, for a route that took
-    /// the credential's kind on trust because it remembers its endpoint, and
-    /// whose grant landed in another tenant: the kind is read off a discovery
-    /// response, which a login's may have lacked the provider's header on (a
-    /// cached copy, say). Out of time when there is no time to ask, or when
-    /// discovery gets no answer: another try may find the tenant API.
+    /// Whether the issuer has the tenant API after all, for a route whose grant
+    /// landed in another tenant and that has read no discovery answer: it took
+    /// the credential's kind on trust because it remembers its endpoint, or its
+    /// discovery got no answer. The kind is read off a discovery response,
+    /// which a login's may have lacked the provider's header on (a cached
+    /// copy, say). Out of time when there is no time to ask, or when discovery
+    /// gets no answer: another try may find the tenant API.
     async fn look_for_tenant_api(
         &mut self,
         client: &reqwest::Client,
@@ -3915,8 +3957,8 @@ impl RefreshRoute {
             .map_err(out_of_time)?;
         match endpoints.unanswered {
             Some(why) if self.issuer_kind != IssuerKind::TenantApi => Err(out_of_time(format!(
-                "the grant minted for another organization, and OIDC discovery got no answer \
-                 ({why}), so whether its default can be set back is not known"
+                "the grant minted for another organization, and OIDC discovery got no usable \
+                 answer ({why}), so whether its default can be set back is not known"
             ))),
             _ => Ok(()),
         }
@@ -3924,23 +3966,29 @@ impl RefreshRoute {
 
     /// Move a route whose remembered endpoint is gone ([`endpoint_gone`]) to the
     /// one discovery names now, and remember that one instead: whether it did,
-    /// which it does only when discovery names another endpoint and a grant
-    /// there still has its whole timeout before `deadline`.
+    /// which it does only when discovery names another endpoint. Not when
+    /// discovery serves no document or names the same endpoint, which leaves
+    /// the grant's failure standing. An error, saying why, when discovery or
+    /// a grant after it has no time before `deadline`, or discovery gets no
+    /// answer: another try may find where the endpoint went.
     async fn find_moved(
         &mut self,
         client: &reqwest::Client,
         auth_domain: &str,
         deadline: Instant,
-    ) -> bool {
-        let Ok(endpoints) = self.ask_discovery(client, auth_domain, deadline).await else {
-            return false;
-        };
-        if !endpoints.discovered
-            || endpoints.token == self.token_url
-            || time_for_grant(deadline).is_err()
-        {
-            return false;
+    ) -> Result<bool, String> {
+        let endpoints = self.ask_discovery(client, auth_domain, deadline).await?;
+        if let Some(why) = endpoints.unanswered {
+            return Err(format!(
+                "the remembered token endpoint {} is gone, and OIDC discovery got no usable \
+                 answer ({why}), so where it went is not known",
+                self.token_url
+            ));
         }
+        if !endpoints.discovered || endpoints.token == self.token_url {
+            return Ok(false);
+        }
+        time_for_grant(deadline)?;
         crate::trace!(
             "the remembered token endpoint {} is gone; discovery names {}",
             self.token_url,
@@ -3949,7 +3997,7 @@ impl RefreshRoute {
         self.token_url = endpoints.token.clone();
         self.discovered_token_endpoint = Some(endpoints.token);
         self.remembered = false;
-        true
+        Ok(true)
     }
 }
 
@@ -3980,24 +4028,27 @@ async fn refresh_route(
         .issuer_token_endpoint
         .as_deref()
         .filter(|endpoint| is_https_or_test_loopback(endpoint));
-    let kind_known = entry.issuer_kind == IssuerKind::TenantApi || remembered.is_some();
+    let kind = known_issuer_kind(entry.issuer_kind, auth_domain);
+    let kind_known = kind == IssuerKind::TenantApi || remembered.is_some();
     if let Some(token_url) = recorded.or(remembered).filter(|_| kind_known) {
         return RefreshRoute {
             token_url: token_url.to_owned(),
-            issuer_kind: entry.issuer_kind,
+            issuer_kind: kind,
             discovered_token_endpoint: None,
-            asked_discovery: false,
+            discovery_answered: false,
             remembered: recorded.is_none(),
             unanswered: None,
         };
     }
     let endpoints = resolve_oidc_endpoints(client, auth_domain, timeout).await;
-    let fallback_known = serves_conventional_token_endpoint(entry.issuer_kind, auth_domain);
+    // An issuer with the tenant API serves its token endpoint at the
+    // conventional path, so the fallback is no guess there.
+    let fallback_known = kind == IssuerKind::TenantApi;
     RefreshRoute {
         discovered_token_endpoint: endpoints.discovered.then(|| endpoints.token.clone()),
         token_url: recorded.map_or(endpoints.token, str::to_owned),
-        issuer_kind: entry.issuer_kind.or(endpoints.issuer_kind),
-        asked_discovery: true,
+        issuer_kind: kind.or(endpoints.issuer_kind),
+        discovery_answered: endpoints.unanswered.is_none(),
         remembered: false,
         unanswered: endpoints
             .unanswered
@@ -4005,14 +4056,16 @@ async fn refresh_route(
     }
 }
 
-/// Whether the issuer at `auth_domain` is known to serve its token endpoint at
-/// the conventional path discovery falls back to ([`resolve_oidc_endpoints`]),
-/// so a grant may go there when discovery gets no answer: Aspect Cloud's issuer
-/// does, and so does an issuer with the tenant API. `kind` alone does not say
-/// so for Aspect Cloud, since a credential from a login before the kind was
-/// recorded, or whose discovery got no answer, reads as plain OIDC.
-fn serves_conventional_token_endpoint(kind: IssuerKind, auth_domain: &str) -> bool {
-    kind == IssuerKind::TenantApi || issuers_match(auth_domain, DEFAULT_ISSUER)
+/// The kind of the issuer at `auth_domain` as known without asking discovery:
+/// the tenant API for Aspect Cloud's issuer, which has it whatever the
+/// credential records (one from a login before the kind was recorded, or whose
+/// discovery got no answer, reads as plain OIDC), and `recorded` otherwise.
+fn known_issuer_kind(recorded: IssuerKind, auth_domain: &str) -> IssuerKind {
+    if issuers_match(auth_domain, DEFAULT_ISSUER) {
+        IssuerKind::TenantApi
+    } else {
+        recorded
+    }
 }
 
 /// A refresh that ran out of time for `why` ([`RefreshFailure::OutOfTime`]).
@@ -4103,7 +4156,8 @@ fn refresh_filed(
 /// is checked against the store once more before it counts: a writer that
 /// takes no lock (an older CLI) may have spent the token, and stored its
 /// successor, first. A successor still current is used; one that has expired
-/// too is refreshed. At most two refreshes run.
+/// too is refreshed. When the store's lock is not free by the deadline, the
+/// failure stands. At most two refreshes run.
 ///
 /// Another CLI version sharing the store may not take the renewal lock:
 /// releases before v2026.50.66 take no lock over a refresh, and later ones
@@ -4225,7 +4279,7 @@ fn renew_stored(
         let now = match stored()? {
             Ok(Some(now)) => now,
             Ok(None) => return Ok(None),
-            Err(locked) => return Ok(Some(Err(locked))),
+            Err(_) => return Ok(Some(Err(failure))),
         };
         if now.refresh_token == *latest.borrow() {
             return Ok(Some(Err(failure)));
@@ -9911,8 +9965,8 @@ mod tests {
     /// it and how many tenant switches reached it; how long it takes to answer
     /// discovery (404) and a grant; how many of the next tenant switches it
     /// accepts and never answers, which then change nothing; and the statuses
-    /// it answers a switch and a grant with instead of setting the default or
-    /// minting, when they are set.
+    /// it answers discovery, a switch and a grant with instead of 404, setting
+    /// the default or minting, when they are set.
     struct TenantIssuerState {
         default_tenant: String,
         valid: String,
@@ -9925,6 +9979,7 @@ mod tests {
         stall_switches: usize,
         switch_status: Option<u16>,
         grant_status: Option<u16>,
+        discovery_status: Option<u16>,
     }
 
     impl TenantIssuer {
@@ -9945,6 +10000,7 @@ mod tests {
                 stall_switches: 0,
                 switch_status: None,
                 grant_status: None,
+                discovery_status: None,
             }));
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let server = std::thread::spawn({
@@ -10008,6 +10064,9 @@ mod tests {
                         let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
                         state.default_tenant = body["tenantId"].as_str().unwrap().to_string();
                         Some((200, "{}".to_string()))
+                    }
+                    "/.well-known/openid-configuration" if state.discovery_status.is_some() => {
+                        Some((state.discovery_status.unwrap(), "{}".to_string()))
                     }
                     "/oauth/token" if state.grant_status.is_some() => {
                         Some((state.grant_status.unwrap(), "{}".to_string()))
@@ -12693,7 +12752,7 @@ mod tests {
                 panic!("{issuer}: expected to run out of time, got {failure:?}");
             };
             assert!(
-                why.starts_with("token refresh not sent: OIDC discovery got no answer"),
+                why.starts_with("token refresh not sent: OIDC discovery got no usable answer"),
                 "{issuer}: {why}"
             );
             assert!(
@@ -13012,7 +13071,7 @@ mod tests {
             let issuer = TenantIssuer::start("t2");
             {
                 let mut state = issuer.state();
-                state.grant_delay = REFRESH_TIMEOUT / 2;
+                state.grant_delay = REFRESH_TIMEOUT * 7 / 8;
                 match case {
                     "server error" => state.grant_status = Some(503),
                     // Accepted, but the default stays on t2.
@@ -13035,7 +13094,7 @@ mod tests {
                     &issuer.url(),
                     &format!("{}/oauth/token", issuer.url()),
                     "client-id",
-                    Instant::now() + REFRESH_TIMEOUT + REFRESH_TIMEOUT / 4,
+                    Instant::now() + REFRESH_TIMEOUT * 7 / 4,
                     &discard_rotated,
                 ))
                 .unwrap_err();
@@ -13101,21 +13160,191 @@ mod tests {
         assert_eq!(issuer.state().grants, 1);
     }
 
-    /// Aspect Cloud's issuer and an issuer with the tenant API serve their token
-    /// endpoint at the conventional path, whatever kind an Aspect Cloud
-    /// credential records; another OIDC issuer is not known to.
+    /// A grant that lands in another tenant, sent to the endpoint the credential
+    /// records after discovery got no answer, is not taken for an organization
+    /// change at an issuer whose kind is not known: discovery is asked again
+    /// for it, and with no time or no answer for that the refresh runs out of
+    /// time.
     #[test]
-    fn the_conventional_token_endpoint_is_known_for_aspect_cloud_and_the_tenant_api() {
-        for (kind, auth_domain, known) in [
-            (IssuerKind::Oidc, DEFAULT_ISSUER, true),
-            (IssuerKind::Oidc, "auth.aspect.build/", true),
-            (IssuerKind::TenantApi, "https://auth.acme.example", true),
-            (IssuerKind::Oidc, "https://auth.acme.example", false),
+    fn a_grant_in_another_tenant_after_discovery_got_no_answer_is_no_organization_change() {
+        let issuer = TenantIssuer::start("t2");
+        issuer.state().discovery_delay = Duration::from_secs(3600);
+        let recorded = format!("{}/oauth/token", issuer.url());
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        entry.auth_token_endpoint = Some(recorded.clone());
+
+        let (failure, _) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(
+                &entry,
+                Some(&proxy_owner(&recorded)),
+                deadline(),
+                &discard_rotated,
+            ),
+        );
+
+        let Err(RefreshFailure::OutOfTime(_)) = &failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert_eq!(issuer.state().grants, 1);
+    }
+
+    /// A remembered token endpoint that is gone (404) and whose discovery gets
+    /// no answer runs out of time: where the endpoint moved is not known yet,
+    /// and another try may find it.
+    #[test]
+    fn a_gone_remembered_endpoint_whose_discovery_gets_no_answer_runs_out_of_time() {
+        let issuer = TenantIssuer::start("t1");
+        issuer.state().discovery_delay = Duration::from_secs(3600);
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        entry.issuer_token_endpoint = Some(format!("{}/old/token", issuer.url()));
+
+        let (failure, _) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline(), &discard_rotated),
+        );
+
+        let Err(RefreshFailure::OutOfTime(why)) = &failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(why.contains("OIDC discovery got no usable answer"), "{why}");
+        assert_eq!(issuer.state().grants, 0);
+    }
+
+    /// Discovery that answers with a server error or too many requests got no
+    /// document the issuer may well serve, so a credential that knows no token
+    /// endpoint sends no grant to the conventional one.
+    #[test]
+    fn a_discovery_answered_with_a_server_error_or_too_many_requests_sends_no_grant() {
+        for status in [503, 429] {
+            let issuer = TenantIssuer::start("t1");
+            issuer.state().discovery_status = Some(status);
+            let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+
+            let failure = current_thread_runtime().block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ));
+
+            let Err(RefreshFailure::OutOfTime(why)) = &failure else {
+                panic!("{status}: expected to run out of time, got {failure:?}");
+            };
+            assert!(why.contains(&format!("HTTP {status}")), "{why}");
+            assert_eq!(issuer.state().grants, 0, "{status}");
+        }
+    }
+
+    /// A loopback `https` URL whose server answers the TLS handshake with plain
+    /// HTTP, so a connection to it fails in the handshake. It serves one
+    /// connection.
+    fn not_tls_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        });
+        format!("https://{address}")
+    }
+
+    /// A grant that fails in the TLS handshake fails the refresh: a certificate
+    /// the client does not trust is not met only once. One whose connection is
+    /// refused runs out of time, which asks for another try.
+    #[test]
+    fn a_grant_that_fails_in_the_tls_handshake_fails_the_refresh() {
+        let runtime = current_thread_runtime();
+        let client = auth_client();
+        let grant = |url: String| {
+            let request = client.post(format!("{url}/oauth/token"));
+            refresh_failure(
+                runtime
+                    .block_on(send_ok(request, "token refresh"))
+                    .unwrap_err(),
+            )
+        };
+
+        let tls = grant(not_tls_url());
+        assert!(matches!(tls, RefreshFailure::Failed(_)), "{tls:?}");
+        let refused = grant(CLOSED_URL.to_string());
+        assert!(
+            matches!(refused, RefreshFailure::OutOfTime(_)),
+            "{refused:?}"
+        );
+    }
+
+    /// A refused grant is checked against the store for a successor another
+    /// writer stored only until the deadline: when the store's lock is still
+    /// held then, the refusal stands rather than read as running out of time.
+    #[test]
+    fn a_refused_grant_stands_when_the_store_stays_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(
+            &dir,
+            &[(
+                "acme",
+                stored_entry("https://issuer.example", "t1", IssuerKind::Oidc),
+            )],
+        );
+        let anchor = store.lock_anchor().unwrap();
+        let held = std::sync::Arc::new(Mutex::new(None));
+        let path = dir.path().join("credentials.json");
+
+        let (renewed, _) = renew_within(REFRESH_DEADLINE + STALL_SLACK, {
+            let held = held.clone();
+            move || {
+                renew_stored(
+                    &CredentialStore::File(path),
+                    "default",
+                    "acme",
+                    |_, _, _| {
+                        *held.lock().unwrap() = Some(crate::user_config::lock(&anchor).unwrap());
+                        Err(RefreshFailure::Failed("refused".into()))
+                    },
+                )
+                .unwrap()
+            }
+        });
+
+        drop(held.lock().unwrap().take());
+        let Some(Err(RefreshFailure::Failed(why))) = renewed else {
+            panic!("expected the refusal, got {renewed:?}");
+        };
+        assert_eq!(why, "refused");
+    }
+
+    /// Aspect Cloud's issuer has the tenant API whatever kind its credential
+    /// records; another issuer's kind is what its credential records.
+    #[test]
+    fn aspect_clouds_issuer_is_known_to_have_the_tenant_api() {
+        for (recorded, auth_domain, known) in [
+            (IssuerKind::Oidc, DEFAULT_ISSUER, IssuerKind::TenantApi),
+            (
+                IssuerKind::Oidc,
+                "auth.aspect.build/",
+                IssuerKind::TenantApi,
+            ),
+            (
+                IssuerKind::TenantApi,
+                "https://auth.acme.example",
+                IssuerKind::TenantApi,
+            ),
+            (
+                IssuerKind::Oidc,
+                "https://auth.acme.example",
+                IssuerKind::Oidc,
+            ),
         ] {
             assert_eq!(
-                serves_conventional_token_endpoint(kind, auth_domain),
+                known_issuer_kind(recorded, auth_domain),
                 known,
-                "{kind:?} at {auth_domain}"
+                "{recorded:?} at {auth_domain}"
             );
         }
     }
