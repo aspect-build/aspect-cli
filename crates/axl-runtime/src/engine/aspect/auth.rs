@@ -3715,8 +3715,10 @@ enum RefreshFailure {
     /// The issuer minted a token for a different tenant than the credential was
     /// issued for, because the user's default organization changed elsewhere (a
     /// web session's organization switcher, say), and the default could not be
-    /// set back ([`restore_default_tenant`]). Refused rather than adopted, so a
-    /// CLI session never silently crosses into another organization.
+    /// set back: the issuer refused to, or minted for another organization
+    /// again at the last attempt ([`restore_default_tenant`]). Refused rather
+    /// than adopted, so a CLI session never silently crosses into another
+    /// organization.
     TenantChanged { was: String, now: String },
     /// The refresh itself failed: a revoked or expired refresh token, a network
     /// error, a response with no usable bearer. Carries why, as the issuer or
@@ -3726,13 +3728,15 @@ enum RefreshFailure {
     /// The renewal ran out of time, for the reason it carries: its
     /// [`REFRESH_DEADLINE`] ran out waiting for another caller's renewal of the
     /// credential or for the store's lock, or left too little for a grant's
-    /// [`REFRESH_TIMEOUT`] ([`time_for_grant`]) or a tenant switch before one, or
-    /// a grant timed out or could not connect, or discovery got no answer where
-    /// a grant needs it ([`refresh_access_token`]). Also a credential that other
-    /// logins replaced twice while it was renewed ([`renew_stored`]), which the
-    /// next try renews at once. The store holds the latest refresh token the
-    /// renewal got, so the message asks for another try before a login; a grant
-    /// that timed out may still have spent it, which that try reports.
+    /// [`REFRESH_TIMEOUT`] ([`time_for_grant`]) or a tenant switch before one,
+    /// or a grant timed out or could not connect, or discovery got no answer
+    /// where a grant needs it ([`refresh_access_token`]), or every attempt to
+    /// set a moved default back failed in a way another try may not meet
+    /// ([`restore_default_tenant`]). Also a credential that other logins
+    /// replaced twice while it was renewed ([`renew_stored`]), which the next
+    /// try renews at once. The store holds the latest refresh token the renewal
+    /// got, so the message asks for another try before a login; a grant that
+    /// timed out may still have spent it, which that try reports.
     OutOfTime(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
@@ -4375,9 +4379,12 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 /// `wanted`'s tenant again. `current` is the credential the grant minted; each
 /// attempt continues from the latest one, since the grant rotates the refresh
 /// token, and hands its refresh token to `save_rotated`. Gives up after
-/// [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a re-login rather than
-/// run against another organization. An attempt whose request fails, by its
-/// own timeout too, is traced and followed by the next, except one the issuer
+/// [`RESTORE_DEFAULT_ATTEMPTS`]: as the organization change when the last
+/// attempt minted for another organization again, so the caller asks for a
+/// re-login rather than run against another organization, and otherwise out
+/// of time, with why the last attempt failed, since another try may get
+/// through. An attempt whose request fails, by its own timeout too, is traced
+/// and followed by the next, except one the issuer
 /// refuses in a way the same request would meet again ([`is_client_refusal`]),
 /// which ends the restore at once: a refused tenant switch as the organization
 /// change ([`RefreshFailure::TenantChanged`]), and a refused grant as the
@@ -4407,6 +4414,8 @@ async fn restore_default_tenant(
         was: was.to_string(),
         now: now.tenant_id.clone(),
     };
+    // Why the last attempt failed, unless it minted for another organization.
+    let mut failed = None;
     for attempt in 1..=RESTORE_DEFAULT_ATTEMPTS {
         time_for_grant(deadline).map_err(out_of_time)?;
         let restore = match set_default_tenant_by(
@@ -4440,16 +4449,24 @@ async fn restore_default_tenant(
                     minted.tenant_id
                 );
                 current = minted;
+                failed = None;
             }
             Err(e) if is_client_refusal(&e) => return Err(refresh_failure(e)),
             Err(e) => {
                 crate::trace!(
                     "attempt {attempt}: could not set the default organization back: {e:#}"
-                )
+                );
+                failed = Some(e);
             }
         }
     }
-    Err(tenant_changed(&current))
+    Err(match failed {
+        Some(e) => out_of_time(format!(
+            "setting the default organization back to {was} failed: {}",
+            refresh_failure_reason(&e)
+        )),
+        None => tenant_changed(&current),
+    })
 }
 
 /// Whether `cause` is a refusal the same request would meet again: a client
@@ -4617,9 +4634,11 @@ async fn select_tenant(
 /// switch and its grant. Waits up to `lock_wait` for a renewal under way, and
 /// sends nothing when one still holds the lock then.
 ///
-/// The credential it mints is stored before the lock is let go, so a renewal
-/// that takes the lock next finds it current and sends nothing; the login
-/// that asked may store it again. The lock is held at most
+/// The credential it mints is stored before the lock is let go
+/// ([`file_selected`]), so a renewal that takes the lock next finds it current
+/// and sends nothing; the login that asked may store it again. It is stored
+/// only over the login it re-mints or one that login replaces, never over
+/// another user's or issuer's. The lock is held at most
 /// [`REFRESH_DEADLINE`] plus [`STORE_WRITE_GRACE`] after it is taken, and then
 /// for the store's write: the deadline bounds [`select_tenant`], and the wait
 /// for the store's lock after it gets the grace too, since the user is waiting
@@ -4645,18 +4664,74 @@ fn select_tenant_filed(
     };
     let deadline = Instant::now() + REFRESH_DEADLINE;
     let selected = block_on(select_tenant(entry, tenant_id, owner, deadline))?;
-    match lock_store_by(store, deadline + STORE_WRITE_GRACE) {
-        Some(_lock) => {
-            if let Err(e) = store_credential_in(store, profile, deployment, selected.clone()) {
-                crate::trace!("could not store the login for organization {tenant_id}: {e:#}");
-            }
-        }
-        None => crate::trace!(
-            "could not store the login for organization {tenant_id}: the credential store was \
-             still locked"
-        ),
-    }
+    file_selected(
+        store,
+        profile,
+        deployment,
+        entry,
+        &selected,
+        deadline + STORE_WRITE_GRACE,
+    );
     Ok(selected)
+}
+
+/// Store `selected`, the login an organization switch re-minted from `entry`,
+/// as `profile`'s credential for `deployment` in `store`, waiting for the
+/// store's lock until `by`. A compare and swap under that lock: it writes only
+/// when nothing is stored there, or what is stored is `entry` itself or a login
+/// `entry` replaces ([`replaces_stored`]). A credential a task re-mints with
+/// `with_organization` under another deployment's name is not written over
+/// that deployment's login. What it does not write, and why, is traced.
+fn file_selected(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+    entry: &CredentialsEntry,
+    selected: &CredentialsEntry,
+    by: Instant,
+) {
+    let not_stored = |why: &dyn std::fmt::Display| {
+        crate::trace!(
+            "did not store the login for organization {}: {why}",
+            selected.tenant_id
+        )
+    };
+    let Some(_lock) = lock_store_by(store, by) else {
+        return not_stored(&"the credential store was still locked");
+    };
+    let written = credential_in(store, profile, deployment).and_then(|stored| {
+        if !replaces_stored(entry, stored.as_ref()) {
+            return Ok(false);
+        }
+        store_credential_in(store, profile, deployment, selected.clone())?;
+        Ok(true)
+    });
+    match written {
+        Ok(true) => {}
+        Ok(false) => not_stored(&format_args!(
+            "{profile}'s credential for {deployment} is another login"
+        )),
+        Err(e) => not_stored(&format_args!("{e:#}")),
+    }
+}
+
+/// Whether a login re-minted from `entry` may be stored over `stored`: nothing
+/// is stored, `stored` is `entry` (the same refresh token), or `stored` is an
+/// earlier login of `entry`'s user with the same issuer and client, which a new
+/// login re-minted for an organization replaces before `persist` files it.
+fn replaces_stored(entry: &CredentialsEntry, stored: Option<&CredentialsEntry>) -> bool {
+    let Some(stored) = stored else {
+        return true;
+    };
+    let same_issuer = match (&stored.auth_domain, &entry.auth_domain) {
+        (Some(a), Some(b)) => issuers_match(a, b),
+        _ => false,
+    };
+    stored.refresh_token == entry.refresh_token
+        || (same_issuer
+            && stored.auth_client_id == entry.auth_client_id
+            && !entry.email.is_empty()
+            && stored.email == entry.email)
 }
 
 /// The refresh token to persist after a refresh: the newly-issued `fresh` one, or
@@ -4934,7 +5009,9 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
     /// ([`select_tenant_filed`]), waiting for a renewal under way as long as
     /// one may take ([`REFRESH_DEADLINE`]), and files the re-minted credential
     /// there before it lets go of the lock, so a credential helper that renews
-    /// next finds it. `persist` after it files the same credential again.
+    /// next finds it. It is filed only over this login or an earlier login of
+    /// the same user with the same issuer and client, and never over another
+    /// ([`file_selected`]). `persist` after it files the same credential again.
     fn with_organization<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] org: &str,
@@ -9792,8 +9869,11 @@ mod tests {
         );
     }
 
+    /// A default the issuer keeps failing to set back (a server error) is tried
+    /// a few times, and then runs out of time, which asks for another try: the
+    /// failure may pass, and the organization change is not established.
     #[test]
-    fn a_default_that_cannot_be_set_back_is_refused_after_a_few_tries() {
+    fn a_default_that_cannot_be_set_back_runs_out_of_time_after_a_few_tries() {
         let issuer = MockIssuer::start(2 + RESTORE_DEFAULT_ATTEMPTS, |request| {
             match request.path.as_str() {
                 TENANT_API_SWITCH_PATH => (500, r#"{"errors":["nope"]}"#.into()),
@@ -9810,12 +9890,12 @@ mod tests {
                 &discard_rotated,
             ))
             .unwrap_err();
-        assert_eq!(
-            failure,
-            RefreshFailure::TenantChanged {
-                was: "t1".into(),
-                now: "t2".into()
-            }
+        let RefreshFailure::OutOfTime(why) = &failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(
+            why.starts_with("setting the default organization back to t1 failed: "),
+            "{why}"
         );
         let switches = issuer
             .finish()
@@ -10750,18 +10830,16 @@ mod tests {
 
     /// A grant that lands in another tenant rotates the refresh token, so it is
     /// saved before the restore starts, and after each of the restore's grants.
-    /// A restore that runs out of time, here after a discovery that took half of
-    /// the time before a grant, at a tenant switch that never answers, asks for
-    /// another try, and that try restores the
-    /// tenant with the saved token. What is saved is the refresh token alone: the
+    /// A restore that runs out of time, here at a tenant switch that never
+    /// answers, asks for another try, and that try restores the tenant with the
+    /// saved token. What is saved is the refresh token alone: the
     /// stored credential keeps its access token and tenant until the restore
     /// succeeds.
     #[test]
     fn a_tenant_restore_out_of_time_keeps_the_rotated_token_for_the_next_try() {
         let issuer = TenantIssuer::start("t2");
-        // Leaves the tenant switch less than its own timeout, so the time
-        // check, not the switch's timeout, ends it.
-        issuer.state().discovery_delay = (REFRESH_DEADLINE - REFRESH_TIMEOUT) / 2;
+        // The switch gets only what the restore's grant leaves spare, less than
+        // its own timeout, so that bound, not the switch's timeout, ends it.
         issuer.state().stall_switches = 1;
         let dir = tempfile::tempdir().unwrap();
         let stale = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
@@ -10785,11 +10863,7 @@ mod tests {
         assert_eq!(kept.access_token, stale.access_token);
         assert_eq!(kept.tenant_id, "t1");
 
-        {
-            let mut state = issuer.state();
-            state.discovery_delay = Duration::ZERO;
-            state.stall_switches = 0;
-        }
+        issuer.state().stall_switches = 0;
         let renewed = renew().unwrap();
         assert_eq!(renewed.tenant_id, "t1");
         assert_eq!(renewed.refresh_token, "r3");
@@ -13183,6 +13257,51 @@ mod tests {
         }
     }
 
+    /// A restore whose every attempt fails at once for a reason another try may
+    /// not meet (a server error, a refused connection) runs out of time with
+    /// what failed, which asks for another try: the organization change stands
+    /// only when an attempt minted for another organization again.
+    #[test]
+    fn a_restore_whose_attempts_all_fail_at_once_runs_out_of_time() {
+        for case in ["server error", "refused connection"] {
+            let issuer = TenantIssuer::start("t2");
+            issuer.state().switch_status = Some(503);
+            let wanted = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+            let auth_domain = match case {
+                "server error" => issuer.url(),
+                _ => CLOSED_URL.to_string(),
+            };
+
+            let failure = current_thread_runtime()
+                .block_on(restore_default_tenant(
+                    &auth_client(),
+                    &wanted,
+                    minted_for(&wanted, "t2", "refresh-token"),
+                    &auth_domain,
+                    &format!("{}/oauth/token", issuer.url()),
+                    "client-id",
+                    deadline(),
+                    &discard_rotated,
+                ))
+                .unwrap_err();
+
+            let RefreshFailure::OutOfTime(why) = &failure else {
+                panic!("{case}: expected to run out of time, got {failure:?}");
+            };
+            assert!(
+                why.contains("setting the default organization back"),
+                "{case}: {why}"
+            );
+            let state = issuer.state();
+            let switches = if case == "server error" {
+                RESTORE_DEFAULT_ATTEMPTS
+            } else {
+                0
+            };
+            assert_eq!((state.switches, state.grants), (switches, 0), "{case}");
+        }
+    }
+
     /// A grant that cannot connect to its token endpoint sent nothing, so it
     /// runs out of time, which asks for another try, rather than ask for a
     /// login the session may not need.
@@ -13312,42 +13431,87 @@ mod tests {
         );
     }
 
-    /// An organization switch that ends near its deadline still stores its login
-    /// when another writer holds the store's lock a little past it: it waits
-    /// [`STORE_WRITE_GRACE`] longer for the lock, still holding the renewal
-    /// lock.
+    /// A re-minted login is filed when the store's lock comes free before `by`,
+    /// however late, which for an organization switch is [`STORE_WRITE_GRACE`]
+    /// past its deadline ([`select_tenant_filed`]).
     #[test]
-    fn an_organization_switch_waits_a_grace_for_the_store_to_file_its_login() {
-        let issuer = TenantIssuer::start("t1");
+    fn a_switched_login_waits_for_the_stores_lock_until_it_must_give_up() {
         let dir = tempfile::tempdir().unwrap();
-        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        let entry = stored_entry("https://issuer.example", "t1", IssuerKind::TenantApi);
         let store = file_store(&dir, &[("acme", entry.clone())]);
+        let mut selected = entry.clone();
+        selected.tenant_id = "t2".into();
+        selected.refresh_token = "r1".into();
         let anchor = store.lock_anchor().unwrap();
-        let (held, release) = std::sync::mpsc::channel();
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (go, go_rx) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
             let _lock = crate::user_config::lock(&anchor).unwrap();
-            held.send(()).unwrap();
-            std::thread::sleep(REFRESH_DEADLINE + STORE_WRITE_GRACE / 2);
+            held_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            std::thread::sleep(STORE_WRITE_GRACE / 4);
         });
-        release.recv().unwrap();
-        let runtime = tokio_runtime();
-        let _runtime = runtime.enter();
+        held.recv().unwrap();
 
-        let selected = select_tenant_filed(
-            &store,
-            "default",
-            "acme",
-            &entry,
-            "t2",
-            None,
-            Duration::ZERO,
-        )
-        .unwrap();
+        let by = Instant::now() + STORE_WRITE_GRACE;
+        go.send(()).unwrap();
+        file_selected(&store, "default", "acme", &entry, &selected, by);
 
         holder.join().unwrap();
         let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
-        assert_eq!(kept.access_token, selected.access_token);
-        assert_eq!(kept.tenant_id, "t2");
+        assert_eq!(
+            (kept.tenant_id.as_str(), kept.refresh_token.as_str()),
+            ("t2", "r1")
+        );
+    }
+
+    /// An organization switch files its login over the one it re-minted or an
+    /// earlier login of the same user with the same issuer and client (a new
+    /// login replacing it), and over nothing else: not another user's login,
+    /// nor the same user's at another issuer.
+    #[test]
+    fn an_organization_switch_files_its_login_only_over_a_login_it_replaces() {
+        let issuer = TenantIssuer::start("t1");
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        entry.email = "a@x.io".into();
+        let earlier = |email: &str, issuer: &str| {
+            let mut stored = stored_entry(issuer, "t1", IssuerKind::TenantApi);
+            stored.email = email.into();
+            stored.refresh_token = "earlier".into();
+            stored
+        };
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+        for (case, stored, replaced) in [
+            ("the same login", entry.clone(), true),
+            ("an earlier login", earlier("a@x.io", &issuer.url()), true),
+            ("another user's", earlier("b@x.io", &issuer.url()), false),
+            (
+                "another issuer's",
+                earlier("a@x.io", "https://auth.acme.example"),
+                false,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = file_store(&dir, &[("acme", stored.clone())]);
+            issuer.state().valid = entry.refresh_token.clone();
+
+            let selected = select_tenant_filed(
+                &store,
+                "default",
+                "acme",
+                &entry,
+                "t2",
+                None,
+                Duration::ZERO,
+            )
+            .unwrap();
+
+            let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+            let expected = if replaced { &selected } else { &stored };
+            assert_eq!(kept.access_token, expected.access_token, "{case}");
+            assert_eq!(kept.refresh_token, expected.refresh_token, "{case}");
+        }
     }
 
     /// A grant that lands in another tenant, sent to the endpoint the credential
