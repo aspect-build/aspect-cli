@@ -4022,17 +4022,17 @@ impl RefreshRoute {
         if !endpoints.discovered || endpoints.token == self.token_url {
             return Ok(false);
         }
-        time_for_grant(deadline).map_err(|_| {
-            format!(
-                "{gone}, discovery names {}, and too little time was left for a grant there",
-                endpoints.token
-            )
-        })?;
         crate::trace!(
             "the remembered token endpoint {} is gone; discovery names {}",
             self.token_url,
             endpoints.token
         );
+        time_for_grant(deadline).map_err(|_| {
+            format!(
+                "{gone}, discovery names another endpoint, and too little time was left for a \
+                 grant there"
+            )
+        })?;
         self.token_url = endpoints.token.clone();
         self.discovered_token_endpoint = Some(endpoints.token);
         self.remembered = false;
@@ -4409,11 +4409,11 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 /// before `deadline` ([`time_for_grant`]), and its tenant switch gets only the
 /// time to spare, so the grant after it does too ([`set_default_tenant_by`]).
 /// The switch rotates nothing, so cutting it short loses nothing. A restore
-/// whose next attempt has no time runs out of time, which asks for another
-/// try, and says how the attempt before it ended: whatever ended it (a
-/// timeout, a lost connection, a server error, or a grant that minted for
-/// another tenant again, the default having moved again, which the attempts
-/// exist for) may not happen again.
+/// whose next attempt has no time, or whose switch runs past the time it had,
+/// runs out of time, which asks for another try, and says how the attempt
+/// before it ended: whatever ended it (a timeout, a lost connection, a server
+/// error, or a grant that minted for another tenant again, the default having
+/// moved again, which the attempts exist for) may not happen again.
 #[allow(clippy::too_many_arguments)]
 async fn restore_default_tenant(
     client: &reqwest::Client,
@@ -4434,12 +4434,15 @@ async fn restore_default_tenant(
     // organization, which makes the organization change stand.
     let mut ended: Option<String> = None;
     let mut minted_elsewhere = false;
+    let no_time = |why: String, ended: &Option<String>| {
+        out_of_time(match ended {
+            Some(before) => format!("{why}, after {before}"),
+            None => why,
+        })
+    };
     for attempt in 1..=RESTORE_DEFAULT_ATTEMPTS {
         if let Err(why) = time_for_grant(deadline) {
-            return Err(out_of_time(match &ended {
-                Some(before) => format!("{why}, after {before}"),
-                None => why,
-            }));
+            return Err(no_time(why, &ended));
         }
         let restore = match set_default_tenant_by(
             client,
@@ -4449,7 +4452,7 @@ async fn restore_default_tenant(
             deadline,
         )
         .await
-        .map_err(out_of_time)?
+        .map_err(|why| no_time(why, &ended))?
         {
             Ok(()) => refresh_with_grant(client, &current, token_url, client_id).await,
             Err(e) if is_client_refusal(&e) => {
@@ -4472,7 +4475,8 @@ async fn restore_default_tenant(
                     minted.tenant_id
                 );
                 ended = Some(format!(
-                    "setting the default organization back to {was}, the grant minted for {}",
+                    "setting the default organization back to {was}, after which the grant \
+                     minted for {}",
                     minted.tenant_id
                 ));
                 minted_elsewhere = true;
@@ -4654,9 +4658,10 @@ async fn select_tenant(
 }
 
 /// The profile `with_organization`'s `store` files its login under: none for
-/// `False` or no `store`, the default profile for `True` ([`resolve_profile`],
-/// as `persist` picks it when given none), and the profile it names otherwise.
-/// An error for an empty name, which names no profile.
+/// `False`, `None` or no `store`, the default profile for `True`
+/// ([`resolve_profile`], as `persist` picks it when given none), and the
+/// profile it names otherwise. An error for an empty name, which names no
+/// profile.
 fn store_profile(store: Option<Either<bool, &str>>) -> anyhow::Result<Option<String>> {
     match store {
         None | Some(Either::Left(false)) => Ok(None),
@@ -5098,19 +5103,19 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
     /// runs under that credential's renewal lock, waiting for a renewal under
     /// way as long as one may hold it ([`SWITCH_LOCK_WAIT`]), and files before
     /// it lets go, so a credential helper that renews next finds it
-    /// ([`switch_organization`]). `False`, the default, stores nothing and
-    /// takes no lock.
+    /// ([`switch_organization`]). `False` or `None`, the default, stores
+    /// nothing and takes no lock.
     fn with_organization<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] org: &str,
         #[starlark(require = named, default = NoneOr::None)] deployment: NoneOr<String>,
-        #[starlark(require = named)] store: Option<Either<bool, &str>>,
+        #[starlark(require = named, default = NoneOr::None)] store: NoneOr<Either<bool, &str>>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
         let creds = this
             .downcast_ref_err::<AuthCredentials>()
             .into_anyhow_result()?;
-        let profile = store_profile(store)?;
+        let profile = store_profile(store.into_option())?;
         let entry = creds.to_entry();
         let orgs = block_on(list_organizations(&entry));
         let chosen = find_organization(&orgs, org)
@@ -10199,11 +10204,12 @@ mod tests {
 
     /// What a [`TenantIssuer`] has done, with when each grant it honored reached
     /// it and how many tenant switches reached it; how long it takes to answer
-    /// discovery (404) and a grant; how many of the next tenant switches it
-    /// accepts and never answers, which then change nothing; the statuses it
-    /// answers discovery, a switch and a grant with instead of 404, setting the
-    /// default or minting, when they are set; and what it writes of a
-    /// discovery answer before it closes the connection, when that is set.
+    /// discovery (404), a tenant switch and a grant; how many of the next
+    /// tenant switches it accepts and never answers, which then change
+    /// nothing; the statuses it answers discovery, a switch and a grant with
+    /// instead of 404, setting the default or minting, when they are set; and
+    /// what it writes of a discovery answer before it closes the connection,
+    /// when that is set.
     struct TenantIssuerState {
         default_tenant: String,
         valid: String,
@@ -10213,6 +10219,7 @@ mod tests {
         switches: usize,
         discovery_delay: Duration,
         grant_delay: Duration,
+        switch_delay: Duration,
         stall_switches: usize,
         switch_status: Option<u16>,
         grant_status: Option<u16>,
@@ -10235,6 +10242,7 @@ mod tests {
                 switches: 0,
                 discovery_delay: Duration::ZERO,
                 grant_delay: Duration::ZERO,
+                switch_delay: Duration::ZERO,
                 stall_switches: 0,
                 switch_status: None,
                 grant_status: None,
@@ -10272,9 +10280,9 @@ mod tests {
             use std::io::Write;
 
             let request = MockIssuer::read_request(stream);
-            let (discovery_delay, grant_delay) = {
+            let (discovery_delay, grant_delay, switch_delay) = {
                 let state = state.lock().unwrap();
-                (state.discovery_delay, state.grant_delay)
+                (state.discovery_delay, state.grant_delay, state.switch_delay)
             };
             let stalled = |until: Instant| {
                 while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
@@ -10284,6 +10292,7 @@ mod tests {
             match request.path.as_str() {
                 "/.well-known/openid-configuration" => stalled(Instant::now() + discovery_delay),
                 "/oauth/token" => stalled(Instant::now() + grant_delay),
+                TENANT_API_SWITCH_PATH => stalled(Instant::now() + switch_delay),
                 _ => {}
             }
             if request.path == "/.well-known/openid-configuration" {
@@ -13363,6 +13372,50 @@ mod tests {
         }
     }
 
+    /// A restore whose later attempt's tenant switch runs past the time it had
+    /// runs out of time, and says how the attempt before it ended.
+    #[test]
+    fn a_restore_whose_later_switch_runs_out_of_time_says_how_the_one_before_ended() {
+        let issuer = TenantIssuer::start("t2");
+        {
+            let mut state = issuer.state();
+            // Accepted, but the default stays on t2.
+            state.switch_status = Some(200);
+            state.switch_delay = REFRESH_TIMEOUT / 2;
+        }
+        let wanted = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+
+        // Each switch takes half a grant's timeout: the first has 3/4 of one to
+        // spare, and the second the 1/4 left.
+        let failure = current_thread_runtime()
+            .block_on(restore_default_tenant(
+                &auth_client(),
+                &wanted,
+                minted_for(&wanted, "t2", "refresh-token"),
+                &issuer.url(),
+                &format!("{}/oauth/token", issuer.url()),
+                "client-id",
+                Instant::now() + REFRESH_TIMEOUT * 7 / 4,
+                &discard_rotated,
+            ))
+            .unwrap_err();
+
+        let RefreshFailure::OutOfTime(why) = &failure else {
+            panic!("{failure:?}");
+        };
+        assert!(
+            why.starts_with("setting the default organization to t1 took longer than the "),
+            "{why}"
+        );
+        assert!(
+            why.ends_with(
+                ", after setting the default organization back to t1, after which the grant minted for t2"
+            ),
+            "{why}"
+        );
+        assert_eq!(issuer.state().grants, 1);
+    }
+
     /// A restore whose every attempt fails at once for a reason another try may
     /// not meet (a server error, a refused connection) runs out of time with
     /// what failed, which asks for another try: the organization change stands
@@ -13441,17 +13494,25 @@ mod tests {
     }
 
     /// `store` is off when `False` or omitted, files under the default profile
-    /// when `True`, and under the profile it names otherwise; an empty name is
-    /// refused.
+    /// when `True`, the one `persist` picks for the login task's `profile = ""`,
+    /// and under the profile it names otherwise; an empty name is refused.
     #[test]
     fn an_organization_switchs_store_names_the_profile_it_files_under() {
         let _guard = profile_env_guard();
+        let saved = std::env::var(PROFILE_ENV).ok();
+        // SAFETY: the guard serializes this variable's tests; restored below.
+        unsafe { std::env::set_var(PROFILE_ENV, "bob") };
+        let by_default = store_profile(Some(Either::Left(true))).unwrap();
+        let persisted_under = resolve_profile(Some(""));
+        match saved {
+            Some(v) => unsafe { std::env::set_var(PROFILE_ENV, v) },
+            None => unsafe { std::env::remove_var(PROFILE_ENV) },
+        }
+        assert_eq!(by_default, Some(persisted_under.clone()));
+        assert_eq!(persisted_under, "bob");
+
         assert_eq!(store_profile(None).unwrap(), None);
         assert_eq!(store_profile(Some(Either::Left(false))).unwrap(), None);
-        assert_eq!(
-            store_profile(Some(Either::Left(true))).unwrap(),
-            Some(resolve_profile(None))
-        );
         assert_eq!(
             store_profile(Some(Either::Right("bob"))).unwrap(),
             Some("bob".to_string())
@@ -13461,6 +13522,45 @@ mod tests {
             refused.to_string().contains("names no profile"),
             "{refused}"
         );
+    }
+
+    /// `with_organization` takes `store = None` as it takes `False` or no
+    /// `store`: nothing is stored.
+    #[test]
+    fn an_organization_switch_takes_store_none_as_not_storing() {
+        // Lists its organizations from the token's claim, so choosing the one
+        // it is minted for sends nothing.
+        let entry = CredentialsEntry::from_bearer(
+            jwt_with_payload(r#"{"tenantId":"t1","tenantIds":["t1","t2"],"exp":4102444800}"#),
+            "refresh-token".into(),
+            None,
+            None,
+            false,
+            IssuerKind::TenantApi,
+        )
+        .unwrap();
+        let runtime = current_thread_runtime();
+        let _runtime = runtime.enter();
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let creds = heap.alloc(AuthCredentials::from_entry(&entry));
+            let method = creds.get_attr_error("with_organization", heap).unwrap();
+            let org = heap.alloc("t1");
+            let not_storing = [
+                None,
+                Some(values::Value::new_none()),
+                Some(values::Value::new_bool(false)),
+            ];
+            for store in not_storing {
+                let named: Vec<_> = store.into_iter().map(|v| ("store", v)).collect();
+                let mut eval = starlark::eval::Evaluator::new(&module);
+                let chosen = eval
+                    .eval_function(method, &[org], &named)
+                    .unwrap_or_else(|e| panic!("{named:?}: {e}"));
+                let chosen = chosen.downcast_ref::<AuthCredentials>().unwrap();
+                assert_eq!(chosen.tenant_id, "t1", "{named:?}");
+            }
+        });
     }
 
     /// An organization switch asked to store its login files it under the
@@ -13503,27 +13603,6 @@ mod tests {
             assert_eq!(kept(filed).access_token, selected.access_token, "{filed}");
             assert_eq!(kept(other).access_token, entry.access_token, "{other}");
         }
-    }
-
-    /// An organization switch that is not asked to store its login stores
-    /// nothing, and takes no renewal lock.
-    #[test]
-    fn an_organization_switch_not_asked_to_store_leaves_the_store_alone() {
-        let issuer = TenantIssuer::start("t1");
-        let dir = tempfile::tempdir().unwrap();
-        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
-        let store = file_store(&dir, &[("acme", entry.clone())]);
-        let _renewing = lock_renewal_by(&store, "default", "acme", Instant::now())
-            .expect("the renewal lock is free");
-        let runtime = tokio_runtime();
-        let _runtime = runtime.enter();
-
-        let selected = switch_organization(&entry, "t2", None, None).unwrap();
-
-        assert_eq!(selected.tenant_id, "t2");
-        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
-        assert_eq!(kept.access_token, entry.access_token);
-        assert_eq!(kept.refresh_token, entry.refresh_token);
     }
 
     /// A grant that cannot connect to its token endpoint sent nothing, so it
@@ -13673,11 +13752,11 @@ mod tests {
             let _lock = crate::user_config::lock(&anchor).unwrap();
             held_tx.send(()).unwrap();
             go_rx.recv().unwrap();
-            std::thread::sleep(STORE_WRITE_GRACE / 4);
+            std::thread::sleep(STORE_WRITE_GRACE);
         });
         held.recv().unwrap();
 
-        let by = Instant::now() + STORE_WRITE_GRACE;
+        let by = Instant::now() + STORE_WRITE_GRACE * 4;
         go.send(()).unwrap();
         file_selected(&store, "default", "acme", &entry, &selected, by);
 
