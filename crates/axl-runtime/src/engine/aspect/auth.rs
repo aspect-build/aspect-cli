@@ -13385,8 +13385,10 @@ mod tests {
         }
         let wanted = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
-        // Each switch takes half a grant's timeout: the first has 3/4 of one to
-        // spare, and the second the 1/4 left.
+        // Each switch takes half a grant's timeout: the first has 19/20 of one
+        // to spare, and the second at most the 9/20 left, less than its switch
+        // takes, while the first attempt has 9/20 of slack before the second
+        // fails its time check instead.
         let failure = current_thread_runtime()
             .block_on(restore_default_tenant(
                 &auth_client(),
@@ -13395,7 +13397,7 @@ mod tests {
                 &issuer.url(),
                 &format!("{}/oauth/token", issuer.url()),
                 "client-id",
-                Instant::now() + REFRESH_TIMEOUT * 7 / 4,
+                Instant::now() + REFRESH_TIMEOUT * 39 / 20,
                 &discard_rotated,
             ))
             .unwrap_err();
@@ -13524,10 +13526,12 @@ mod tests {
         );
     }
 
-    /// `with_organization` takes `store = None` as it takes `False` or no
-    /// `store`: nothing is stored.
+    /// `with_organization` accepts `store = None`, as it accepts `False` or no
+    /// `store`. Choosing the organization the credential is already in returns
+    /// before any store is touched, so this checks only that the value is
+    /// accepted; [`store_profile`] checks that it names no profile.
     #[test]
-    fn an_organization_switch_takes_store_none_as_not_storing() {
+    fn an_organization_switch_accepts_store_none() {
         // Lists its organizations from the token's claim, so choosing the one
         // it is minted for sends nothing.
         let entry = CredentialsEntry::from_bearer(
