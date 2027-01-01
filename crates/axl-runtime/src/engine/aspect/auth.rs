@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use allocative::Allocative;
 use derive_more::Display;
+use either::Either;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use starlark::StarlarkResultExt;
@@ -4652,6 +4653,22 @@ async fn select_tenant(
     Ok(refreshed)
 }
 
+/// The profile `with_organization`'s `store` files its login under: none for
+/// `False` or no `store`, the default profile for `True` ([`resolve_profile`],
+/// as `persist` picks it when given none), and the profile it names otherwise.
+/// An error for an empty name, which names no profile.
+fn store_profile(store: Option<Either<bool, &str>>) -> anyhow::Result<Option<String>> {
+    match store {
+        None | Some(Either::Left(false)) => Ok(None),
+        Some(Either::Left(true)) => Ok(Some(resolve_profile(None))),
+        Some(Either::Right("")) => Err(anyhow::anyhow!(
+            "with_organization: store names no profile; pass True to store under the default \
+             profile, or a profile's name"
+        )),
+        Some(Either::Right(profile)) => Ok(Some(profile.to_owned())),
+    }
+}
+
 /// How long an organization switch that files its login waits for a renewal
 /// of the credential filed there to let go of its renewal lock
 /// ([`switch_organization`]): as long as a renewal may hold it, which is its
@@ -5074,24 +5091,26 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
     /// credential records must be that deployment's.
     ///
     /// `store`, for a login that will `persist` what this returns, also files
-    /// it as `profile`'s credential for the deployment (`profile` as `persist`
-    /// takes it), over that login or an earlier login of the same user only
-    /// ([`file_selected`]). It switches under that credential's renewal lock,
-    /// waiting for a renewal under way as long as one may hold it
-    /// ([`SWITCH_LOCK_WAIT`]), and files before it lets go, so a credential
-    /// helper that renews next finds it ([`switch_organization`]). Without
-    /// `store` nothing is stored and no lock is taken.
+    /// it as the deployment's credential: `True` under the default profile (as
+    /// `persist` picks it when given none), or a profile's name to file it
+    /// under that one ([`store_profile`]). It is filed over that login or an
+    /// earlier login of the same user only ([`file_selected`]). The switch then
+    /// runs under that credential's renewal lock, waiting for a renewal under
+    /// way as long as one may hold it ([`SWITCH_LOCK_WAIT`]), and files before
+    /// it lets go, so a credential helper that renews next finds it
+    /// ([`switch_organization`]). `False`, the default, stores nothing and
+    /// takes no lock.
     fn with_organization<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] org: &str,
         #[starlark(require = named, default = NoneOr::None)] deployment: NoneOr<String>,
-        #[starlark(require = named, default = NoneOr::None)] profile: NoneOr<String>,
-        #[starlark(require = named, default = false)] store: bool,
+        #[starlark(require = named)] store: Option<Either<bool, &str>>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
         let creds = this
             .downcast_ref_err::<AuthCredentials>()
             .into_anyhow_result()?;
+        let profile = store_profile(store)?;
         let entry = creds.to_entry();
         let orgs = block_on(list_organizations(&entry));
         let chosen = find_organization(&orgs, org)
@@ -5100,7 +5119,7 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
             return Ok(heap.alloc(creds.clone()));
         }
         let deployment = deployment.into_option();
-        let filed = if store || entry.auth_token_endpoint.is_some() {
+        let filed = if profile.is_some() || entry.auth_token_endpoint.is_some() {
             Some(select_aspect_cloud_or_deployment(
                 &load_deployments()?,
                 deployment.as_deref(),
@@ -5111,12 +5130,10 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
         let owner = filed
             .as_ref()
             .filter(|_| entry.auth_token_endpoint.is_some());
-        let store_as = match (&filed, store) {
-            (Some(filed), true) => Some((
-                CredentialStore::resolve()?,
-                resolve_profile(profile.into_option().as_deref()),
-                filed.name.clone(),
-            )),
+        let store_as = match (&filed, profile) {
+            (Some(filed), Some(profile)) => {
+                Some((CredentialStore::resolve()?, profile, filed.name.clone()))
+            }
             _ => None,
         };
         let selected = switch_organization(
@@ -13421,6 +13438,71 @@ mod tests {
         };
         assert!(why.starts_with("token refresh (HTTP 404"), "{why}");
         assert!(why.contains("too little time was left"), "{why}");
+    }
+
+    /// `store` is off when `False` or omitted, files under the default profile
+    /// when `True`, and under the profile it names otherwise; an empty name is
+    /// refused.
+    #[test]
+    fn an_organization_switchs_store_names_the_profile_it_files_under() {
+        let _guard = profile_env_guard();
+        assert_eq!(store_profile(None).unwrap(), None);
+        assert_eq!(store_profile(Some(Either::Left(false))).unwrap(), None);
+        assert_eq!(
+            store_profile(Some(Either::Left(true))).unwrap(),
+            Some(resolve_profile(None))
+        );
+        assert_eq!(
+            store_profile(Some(Either::Right("bob"))).unwrap(),
+            Some("bob".to_string())
+        );
+        let refused = store_profile(Some(Either::Right(""))).unwrap_err();
+        assert!(
+            refused.to_string().contains("names no profile"),
+            "{refused}"
+        );
+    }
+
+    /// An organization switch asked to store its login files it under the
+    /// profile `store` picks, the default one or one it names, and leaves the
+    /// other profile's credential alone.
+    #[test]
+    fn an_organization_switch_files_its_login_under_the_profile_store_picks() {
+        let _guard = profile_env_guard();
+        let default = resolve_profile(None);
+        let named = format!("{default}-other");
+        for (store, filed, other) in [
+            (Either::Left(true), default.as_str(), named.as_str()),
+            (
+                Either::Right(named.as_str()),
+                named.as_str(),
+                default.as_str(),
+            ),
+        ] {
+            let issuer = TenantIssuer::start("t1");
+            let dir = tempfile::tempdir().unwrap();
+            let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+            let store_path = dir.path().join("credentials.json");
+            let credentials = CredentialStore::File(store_path);
+            for profile in [filed, other] {
+                store_credential_in(&credentials, profile, "acme", entry.clone()).unwrap();
+            }
+            let profile = store_profile(Some(store)).unwrap().unwrap();
+            let runtime = tokio_runtime();
+            let _runtime = runtime.enter();
+
+            let selected =
+                switch_organization(&entry, "t2", None, Some((&credentials, &profile, "acme")))
+                    .unwrap();
+
+            let kept = |profile| {
+                credential_in(&credentials, profile, "acme")
+                    .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(kept(filed).access_token, selected.access_token, "{filed}");
+            assert_eq!(kept(other).access_token, entry.access_token, "{other}");
+        }
     }
 
     /// An organization switch that is not asked to store its login stores
