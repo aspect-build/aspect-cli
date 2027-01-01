@@ -1,0 +1,4 @@
+load(":defs.bzl", "script_test")
+script_test(name = "ok", body = "exit 0")
+script_test(name = "refuses", body = "exit 0", refuse = True)
+script_test(name = "nodata", body = "exit 0", data = ["//ta/none:x"])

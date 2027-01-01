@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
-        run: rustup show
+        run: rustup toolchain install
       - uses: ./.github/actions/cargo-patch-crate
       - name: Dump current API surface
         run: cargo run -q -p axl-docgen -- --api-surface > /tmp/surface.new

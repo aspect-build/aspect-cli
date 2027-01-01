@@ -312,12 +312,13 @@ e = DeployTimeout("no ack", deployment = "prod", after_ms = 30000, cause = previ
   other than a single error behaves as it always has.
 - **How an escaping error renders.** A type's `traceback` decides what the
   user sees when an error of that type ends the task. `True` (the default)
-  shows the traceback and `TypeName: message`: right for bugs and failures
-  someone has to debug. `False` prints only the message as an `ERROR:` line
-  and exits with code 1, as `ctx.std.process.exit(1, message)` would: right
-  for expected refusals like a missing login. Post-task hooks, `ctx.defer`
-  callbacks and `ASPECT_DEBUG=1` behave as for any exit (§13, §14). A child
-  inherits its parent's setting unless it sets its own.
+  shows the traceback and `TypeName: message` (just the message for a plain
+  `error`): right for bugs and failures someone has to debug. `False` prints
+  only the message as an `ERROR:` line and exits with code 1, as
+  `ctx.std.process.exit(1, message)` would: right for expected refusals like
+  a missing login. Post-task hooks, `ctx.defer` callbacks and `ASPECT_DEBUG=1`
+  behave as for any exit (§13, §14). A child inherits its parent's setting
+  unless it sets its own.
 
 **Catching: `err, value`.** A failure becomes a value with `catch`, in one
 of two forms. Both give a pair, error first: `(None, value)` on success,
@@ -502,7 +503,10 @@ so even a task ended at the deadline gives an interrupted bazel's
 A child's streams the task does not set are the runtime's. Stdin is
 `/dev/null`; stdout and stderr are piped through the CLI, copied to the
 history's `output.log` (for a task that keeps one, any but one declared
-`task(keep_history = False)`) and passed on. A child marked
+`task(keep_history = False)`) and passed on. To keep a child's output as
+well as show it, `command(...).output_log(path)` has the CLI write what it
+passes on to `path` too, redacted of the run's secrets, in the order written
+where the CLI's stdout and stderr are one file. A child marked
 `command(...).interactive(True)` gets the terminal instead, when there is one,
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the
@@ -660,7 +664,9 @@ marks a verdict, all but `agent`, marks it `✓` (passed or flagged), `✗`
 (failed) or `■` (cancelled), the marks `ctx.console.mark` and `theme.mark`
 give (below).
 On a terminal or CI, `full`, `emoji` and `answer` print the banner
-(`Aspect CLI v<version>` and its docs link) first. Buildkite opens a section
+(`Aspect CLI v<version>` and its docs link) first; under a theme with
+`show_logo`, `full` and `emoji` print the theme's logo card in its place
+at the start of a run (see [themes](themes.md#the-card-as-the-banner)). Buildkite opens a section
 for each non-blank title unless `buildkite_groups = False`. GitHub Actions
 opens groups only with `github_groups`, and then only for a phase that shows
 collapsed and a section the task opens itself: a phase that shows expanded
@@ -668,8 +674,8 @@ collapsed and a section the task opens itself: a phase that shows expanded
 
 | Preset | For | Terminal | Buildkite | GitHub Actions |
 |---|---|---|---|---|
-| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- Running <task> [build]`<br>`--- Setup`<br>`+++ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `Build`), then `+++ ✗ Failed` | `::group::Setup`: a group for each phase that shows collapsed |
-| `emoji` | `full`'s lines as arrows, with an emoji on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Its verdict keeps `full`'s mark. Detail lines shown. | `→ 🎬 Running build task`<br>`→ 🔨 Build`<br>`→ Spawning bazel build`<br>`→ ✓ Passed build task in 376ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]`<br>`--- 🔧 Setup`<br>`+++ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | As `full` (no emoji) |
+| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- ▸ Running <task> [build]`<br>`--- ▸ Setup`<br>`+++ ▸ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `▸ Build`), then `+++ ✗ Failed` | `::group::Setup`: a group for each phase that shows collapsed, its title without the `▸`, as GitHub draws its own triangle before every group; a phase that shows expanded prints `▸ Build` in view |
+| `emoji` | `full`'s lines with an emoji (the `task` icon) on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Detail lines shown. | `▸ 🎬 Running build task`<br>`▸ 🔨 Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 376ms · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]` (a theme's `task` icon in place of `:aspect:`)<br>`--- ▸ 🔧 Setup`<br>`+++ ▸ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | `::group::🔧 Setup`: as `full`, with each phase's emoji before its title, and a section's title led by its icon (`::group::🚀 Runner metadata`) |
 | `compact` | A short log: the verdict alone, on one line. Detail lines hidden. | `→ ✓ Passed build task in 278ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 714ms · Failed to build` | As `full`: the header and phases open their sections, though no such line prints elsewhere | As `full` |
 | `agent` | A coding agent reading the output, and the default under one: `compact` without the verdict's mark. Detail lines hidden. | `→ Passed build task in 218ms · Successful build`<br>Failing: `→ Failed build task (exit 1) in 269ms · Failed to build` | As `full` | As `full` |
 | `answer` | A small task whose output is its answer (`aspect auth status`): a passing run prints only the banner, mid-run tips and INFO lines around it; one that doesn't pass also ends on `full`'s verdict and end-of-run tips. Detail lines hidden. | Passing: none<br>Failing: `✗ Failed build task (exit 1) in 224ms · Failed to build`, its breakdown under it | Passing: none<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | None |
@@ -697,12 +703,23 @@ always do. So a config that sets `template_preset` lays out every task alike,
 and `task_presets` or `task_templates` adjust one.
 
 **Copying a preset's slot.** On Buildkite `full`'s, `compact`'s and
-`agent`'s header is `--- Running <task>`, and only `emoji` titles a
-section with an emoji or a shortcode. `CONSOLE_TEMPLATE_PRESETS`, loaded
-from `@aspect//feature/console.axl` next to `Console`, holds every
-built-in preset's templates, preset name to slot to template, read-only.
+`agent`'s header is `--- ▸ Running <task>` and a phase's `--- ▸ <Title>`,
+with the heading glyph a task's own sections leave out. A GitHub Actions
+group's title leaves the glyph out too (`::group::Setup`), as GitHub draws
+its own triangle before every group; a line GitHub Actions shows in view
+keeps it. `emoji`, and any preset but `agent` under a theme with
+`show_icons`, puts an emoji in a title: a phase's own emoji after the glyph
+on Buildkite (`▸ 🔨 Build`, `▸ Setup` for one without) and before its
+title on GitHub Actions (`🔨 Build`), and a task's own section's icon
+before its title (`🚀 Runner metadata`). On Buildkite `emoji` also
+leads its header with the Aspect logo, `:aspect:`, the one shortcode a
+built-in preset prints, as the logo has no Unicode emoji.
+`CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl` next
+to `Console`, holds every built-in preset's templates, preset name to slot
+to template, read-only.
 Assign one to `templates` to take that part of a preset alone. `emoji`'s
-phase titles on Buildkite, every other line `full`'s:
+Buildkite header, `--- :aspect: Running <task>`, every other line
+`full`'s:
 
 ```python
 load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
@@ -710,19 +727,51 @@ load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
 def config(ctx):
     if ctx.std.env.var("BUILDKITE"):
         ctx.features[Console].args.templates = {
-            "phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"],
+            "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
         }
 ```
 
-Copying the `header` slot the same way gives the header `emoji`'s
-Buildkite title, `--- :aspect: Running <task>`. The recipes assume
-Buildkite's sections are on: with `buildkite_groups = False`, phase lines
-take `emoji`'s arrow form while progress lines stay `▹`, and a copied
-header is `→ 🎬 Running <task>`. Setting
-`ctx.features[Console].args.template_preset = "emoji"` under the same
-condition takes all of `emoji` there instead. Neither reaches a task with
-its own `task_presets` entry, nor a pinned one; `templates` also skip a
-task on the preset it declares, which `template_preset` replaces.
+The recipe assumes Buildkite's sections are on: with
+`buildkite_groups = False`, a copied header is `full`'s, `▸ Running <task>`
+(`▸ 🎬 Running <task>` where icons show).
+`emoji`'s other slots are `full`'s, but for its tips: a phase's emoji and
+a section's icon show where the console shows icons, which a template
+doesn't change; a theme's `show_icons` turns them on under `full` (see
+`docs/themes.md`). So `emoji`'s look on Buildkite, under `full`, is
+`show_icons` and `emoji`'s header and tip:
+
+```python
+load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
+
+def config(ctx):
+    if ctx.std.env.var("BUILDKITE"):
+        ctx.theme.select(show_icons = True)
+        ctx.features[Console].args.templates = {
+            "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
+            "tip": CONSOLE_TEMPLATE_PRESETS["emoji"]["tip"],
+        }
+```
+
+Setting `ctx.features[Console].args.template_preset = "emoji"` under the
+same condition takes all of `emoji` there instead. The templates reach
+neither a task with its own `task_presets` entry nor a pinned one;
+`templates` also skip a task on the preset it declares, which
+`template_preset` replaces. `show_icons` applies to every task but an
+`agent` one.
+
+**The CI status surfaces' presets.** `GithubStatusChecks`,
+`GitlabCommitStatuses` and `BuildkiteAnnotations` take the same four layout
+args, and the PR comment and MR note features take `template_preset` and
+`templates`, all over one registry of their own: `default`, and `full`, the
+complete report. `STATUS_TEMPLATE_PRESETS`, loaded from any of those features,
+holds every preset's templates, read-only, each preset complete: preset name
+to a top-level `title`, `summary` and `body`, and a `details` under each
+renderer's key (`bazel_results`, `lint_results`, ...). A copied `title` or
+`summary` goes in `templates`. A `details` is written against one renderer's
+data, so it goes in `task_templates` under each task that renderer draws; in
+`templates` it would reach every task. The recipe in
+`feature/buildkite_annotations.axl` keeps the `default` annotation with
+`full`'s summary and its build and test details.
 
 **Pinning.** `console_template_preset = pinned(...)`, of a preset name or a
 dict per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`
@@ -774,19 +823,72 @@ def _post(ctx: TaskContext, outcome: TaskConclusion):
 A task's own lines follow the preset the run renders with through two more
 `ctx.console` members. `ctx.console.icon(name)` is a named icon and a space
 under `emoji`, and `""` under every other preset, so a line reads the same
-less its icon. The names are `lint` (🧹, the linters that ran), `release`
+less its icon. The names are `task` (🎬, the task's header, which takes
+it after its `▸` where icons show), `lint` (🧹, the linters that ran), `release`
 (📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
-commands that fix what failed) and `reproduce` (🔁, commands that reproduce
-the run); an unknown name fails, naming the near miss.
+commands that fix what failed), `reproduce` (🔁, commands that reproduce
+the run) and `day` (none unless a theme sets one; the full-screen console
+puts it before the date on its day dividers); an unknown name fails, naming
+the near miss. `theme.icon(name)`, from `@std//theme.axl`, is the theme's
+icon unstyled, wherever icons show or not.
 `ctx.console.mark(verdict)` is the glyph every preset marks a verdict with,
 `✓` (`passed`, `flagged`), `✗` (`failed`) or `■` (`cancelled`), in its
 `verdict.*` theme role. Use it, not a literal, for a line that reports a
 pass or a failure. `theme.mark(verdict)`, from `@std//theme.axl`, is the
 same glyph unstyled, for code with no `ctx` at hand, which styles it
-itself:
+itself. A theme may replace any of these by name with its `icons` and
+`marks`, and a phase's emoji with a `phase.<id>` icon; with `show_icons`
+(the theme's, or the `theme.show_icons` setting and
+`ctx.theme.select(show_icons = …)`, which override it) its icons show under
+every preset but `agent`. A run a coding agent starts
+draws the built-in icons and marks whatever the theme (see
+[themes](themes.md#icons-and-marks)):
 
 ```python
 def _impl(ctx: TaskContext):
     print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     print(ctx.console.mark("passed") + " All BUILD files are up to date.")
 ```
+
+**§21 Settings.** A user's settings (`console.tui`, `console.editor`,
+`console.write_link_urls`, `theme.name`, `theme.appearance`,
+`theme.bazel_colors`, `theme.show_icons`, `theme.show_logo`, `theme.color_depth`,
+`theme.roles`, `themes`,
+`tips.silence`) live under `"settings"` in `~/.aspect/config.json`, which
+`aspect settings` writes; a repository's `.aspect/config.json` holds any of
+them the same way, for the team, below each person's own (its
+`console.editor` takes no URL template). `ctx.aspect.settings` is what that
+command uses, for a task of your own that changes one:
+
+```python
+err = ctx.aspect.settings.set("console.editor", "none")       # None, or why not
+err = ctx.aspect.settings.add("tips.silence", ["server-crash"], repo = True)
+for s in ctx.aspect.settings.sources("console.editor"):        # highest first
+    print(s["source"], s["value"])                             # flag, env, user_config, repo_config, config_axl, default
+```
+
+Each writer checks the value by its reader's rules, writes it under
+`"settings"` (locked and atomic, every other key kept), and returns
+`None` or why it wrote nothing; it never fails the task. `theme` is
+`theme.name` for `set`, and the whole theme for `unset`; a theme with
+its name alone is written as the string `"theme": "<name>"`. Read a
+setting through `sources`, never by opening the file: only `"settings"`
+is read, once a run (a long-running task does not see a hand edit until
+it restarts, though it sees its own writes), and a key there that no
+reader reads is a warning. `merged(key)` gives an object setting's value
+(`theme.roles`, `themes`), its sources merged as the theme merges them.
+`sources("tips.silence")` gives the `config.json` files' lists alone:
+the ids a `config.axl` (`ctx.features[Tips].args.silence`) or
+`--tips:silence` adds are the `Tips` feature's, which `aspect settings
+show` lists beside them.
+
+`aspect.setting_keys()`, a global, lists every setting with what it takes
+(`accepts`, and `repo_accepts` in a repository's file), so a task's help can
+be made from it at load.
+`ctx.aspect.settings.repo_read_path` is the repository's file the readers
+read, `repo_write_path` the one `repo = True` names, and
+`repo_write_error` why it cannot be written, `None` when it can: outside
+a repository (`--repo means a repository's .aspect/config.json, but …`,
+which `aspect settings path --repo` says too), a root that is a home
+directory, whose `.aspect/config.json` is a user's own, or a file, or an
+`.aspect` folder, that is a symbolic link.

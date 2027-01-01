@@ -372,7 +372,7 @@ def _check_git_scope(ctx):
         return render_check_output(ctx, data, "passed", _render_ctx(), _links())
 
     out = rendered(_make_scope_git_clean())
-    if "git — 308 files" not in out["summary"]:
+    if "git (308 files)" not in out["summary"]:
         fail("want the git scope and count in the summary: %r" % out["summary"])
 
     for (data, notice) in [

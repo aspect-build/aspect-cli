@@ -734,7 +734,10 @@ fn token_methods(registry: &mut MethodsBuilder) {
 
     /// Cancel this token and every token derived from it, and wake every
     /// `wait()`. Every process bound to one of them starts its stop sequence.
-    /// Cancelling `ctx.cancellation.root` ends the task as Ctrl+C would.
+    /// Cancelling `ctx.cancellation.root` stops what is bound to it as Ctrl+C
+    /// would, and `ctx.cancellation.exit_code` reads 130. The task keeps
+    /// running and ends with the code it returns: with no signal, nothing
+    /// forces its body to end.
     fn cancel<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let token = this.downcast_ref_err::<Token>().into_anyhow_result()?;
         token.inner.cancel();
@@ -833,9 +836,9 @@ fn cancellation_methods(registry: &mut MethodsBuilder) {
     /// without an explicit `cancellation =` is bound to it and stops when it
     /// is cancelled. The task itself keeps running: read `root.cancelled` on
     /// a tick to end on your own terms, or let your waits return as the
-    /// children stop. A task still running at the deadline is ended with exit
-    /// 130 (143 for SIGTERM), its post-task hooks, `ctx.defer` callbacks and
-    /// bookend intact.
+    /// children stop. A task still running at a signal's deadline is ended
+    /// with exit 130 (143 for SIGTERM), its post-task hooks, `ctx.defer`
+    /// callbacks and bookend intact.
     #[starlark(attribute)]
     fn root<'v>(this: values::Value<'v>) -> anyhow::Result<Token> {
         let this = this

@@ -1,18 +1,18 @@
 """Smoke test for the `@aspect//helpers.axl` public facade.
 
 The facade is a thin re-export of helpers user AXL needs to rebuild the
-built-in click-through links or leave a path unlinked. This test loads every
-re-exported symbol *through the facade* (not the implementation modules)
-and exercises each enough to prove the re-export resolves to the real
-function — guarding against a re-export that silently drops or renames a
-symbol. The per-host URL logic itself is covered in `lib/ci_test.axl` and
-`lib/bazel_results_test.axl`.
+built-in click-through links, leave a path unlinked, or tell CI from a local
+run. This test loads every re-exported symbol *through the facade* (not the
+implementation modules) and exercises each enough to prove the re-export
+resolves to the real function, guarding against a re-export that silently
+drops or renames a symbol. The per-host URL logic and the `CI` rule itself are
+covered in `lib/ci_test.axl` and `lib/bazel_results_test.axl`.
 
 Run with:
   aspect dev test-helpers
 """
 
-load("@aspect//helpers.axl", "aspect_web_ui_url", "detect_build_url", "detect_ci_host", "file_uri_to_path", "render_bes_url", "unlinked")
+load("@aspect//helpers.axl", "aspect_web_ui_url", "ci_var_marks_ci", "detect_build_url", "detect_ci_host", "file_uri_to_path", "render_bes_url", "unlinked")
 load("./lib/ansi.axl", "ansi")
 
 def _eq(label, got, want):
@@ -28,6 +28,16 @@ def _test_impl(ctx):
     if host != None and "label" not in host:
         fail("helpers: detect_ci_host returned a malformed host: %r" % host)
     detect_build_url(env)  # must not raise
+
+    # ci_var_marks_ci is the CLI's rule for `CI` (full behavior in ci_test).
+    prior_ci = env.var("CI")
+    for value, want in [("0", False), ("FALSE", False), ("true", True)]:
+        env.set_var("CI", value)
+        _eq("helpers: ci_var_marks_ci with CI=%s" % value, ci_var_marks_ci(env), want)
+    if prior_ci == None:
+        env.remove_var("CI")
+    else:
+        env.set_var("CI", prior_ci)
 
     # aspect_web_ui_url / render_bes_url resolve and return "" when their
     # inputs are absent (full behavior in bazel_results_test).

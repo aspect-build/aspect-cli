@@ -6,13 +6,15 @@
 //! stand-in for its BUILD rule:
 //!
 //! ```json
-//! {"executable": "name.sh", "inputs": ["lib.sh"], "symlink": false,
+//! {"executable": "name.sh", "inputs": ["lib.sh"], "action": "spawn",
 //!  "data": ["data.txt"], "args": ["--flag"], "env": {"KEY": "value"},
-//!  "tags": ["some_tag"]}
+//!  "tags": ["some_tag"], "module_lock": true}
 //! ```
 //!
 //! Paths are relative to the package, as a BUILD file's are. Only
-//! `executable` is required. A label in another form, a missing or
+//! `executable` is required. With `module_lock`, the build writes the
+//! workspace's `MODULE.bazel.lock` when there is none, as Bazel does on a
+//! workspace's first build. A label in another form, a missing or
 //! malformed rule file, or a missing source fails the build with exit code 1
 //! and no events for the target, as a broken BUILD file does.
 //!
@@ -20,9 +22,10 @@
 //! `<output base>/execroot/_main` (see [`crate::output_base`]):
 //!
 //! - `bazel-out/basil-fastbuild/bin/pkg/name`: the executable. One action
-//!   makes it from `executable` and `inputs`: a spawn that copies
-//!   `executable`, or with `symlink`, a symlink action that links to it, as
-//!   `sh_binary` does, so the source itself must be executable. `inputs`
+//!   makes it from `executable` and `inputs`, of the kind `action` names:
+//!   `spawn` (the default) copies `executable`; `symlink` links to it, as
+//!   `sh_binary` does, so the source itself must be executable; `write`
+//!   writes its content, as `expand_template` does, with no spawn. `inputs`
 //!   are files the action reads without changing what it writes, as a
 //!   comment is in a compiled source.
 //! - `name.runfiles_manifest` beside it: the executable as `_main/pkg/name`
@@ -32,14 +35,15 @@
 //! - `name.aspect_runinfo.json` beside it: what the `runinfo` aspect records.
 //!
 //! The action runs when the content of any of its inputs differs from the
-//! last build's, or its output is missing, as an action-cache miss does; an
-//! action that runs is listed in the `--execution_log_compact_file` the build
-//! writes, even when its output comes out byte-identical. The log is written
-//! whenever asked for, empty when nothing ran: it tells a `--watch` session
-//! which outputs a rebuild touched, as a real build's does. The action cache
-//! is `<output base>/basil-action-cache`. A file whose content is unchanged
-//! is left alone, and one that changed is replaced by a rename, so a running
-//! executable is never written over.
+//! last build's, or its output is missing, as an action-cache miss does. A
+//! spawn or symlink action that runs is listed in the
+//! `--execution_log_compact_file` the build writes, even when its output
+//! comes out byte-identical; a write action never is, as Bazel logs none.
+//! The log is written whenever asked for, empty when nothing ran: it tells a
+//! `--watch` session which outputs a rebuild touched, as a real build's does.
+//! The action cache is `<output base>/basil-action-cache`. A file whose
+//! content is unchanged is left alone, and one that changed is replaced by a
+//! rename, so a running executable is never written over.
 //!
 //! The event stream reports the execution root, then for each target its
 //! default output group (the executable) and, under the `--aspects` the
@@ -79,6 +83,7 @@ const DEFAULT_ASPECT: &str = "@@bazel_tools//aspect:aspect.bzl%runinfo";
 enum Executed {
     Spawn(String),
     Symlink { output: String, input: String },
+    Write(String),
 }
 
 /// One target, built.
@@ -186,17 +191,27 @@ fn build(
     let source = rule["executable"]
         .as_str()
         .ok_or_else(|| format!("{}: no \"executable\"", rule_path.display()))?;
-    let symlink = rule["symlink"].as_bool().unwrap_or(false);
+    let action = rule["action"].as_str().unwrap_or("spawn");
+    if !["spawn", "symlink", "write"].contains(&action) {
+        return Err(format!(
+            "{}: \"action\" is spawn, symlink or write, not '{action}'",
+            rule_path.display()
+        ));
+    }
     let read = |file: &str| {
         fs::read(pkg_dir.join(file))
             .map_err(|e| format!("{label}: missing input file '{file}': {e}"))
     };
     let executable = read(source)?;
-    let mut key = format!("symlink={symlink}\n").into_bytes();
+    let mut key = format!("action={action}\n").into_bytes();
     for file in std::iter::once(source.to_owned()).chain(strings(&rule["inputs"])) {
         let content = read(&file)?;
         key.extend(format!("{file} {}\n", content.len()).bytes());
         key.extend(content);
+    }
+    let lockfile = workspace.join("MODULE.bazel.lock");
+    if rule["module_lock"].as_bool().unwrap_or(false) && !lockfile.exists() {
+        write_if_changed(&lockfile, b"{\"lockFileVersion\": 24}\n", 0o644);
     }
     let data = strings(&rule["data"]);
     if let Some(missing) = data.iter().find(|d| !pkg_dir.join(d).is_file()) {
@@ -219,7 +234,7 @@ fn build(
     let key_path = cache.join(exe_exec_path.replace('/', "%"));
     let present = fs::symlink_metadata(&exe).is_ok();
     if !present || !fs::read(&key_path).is_ok_and(|old| old == key) {
-        if symlink {
+        if action == "symlink" {
             let input = pkg_dir.join(source);
             link(&exe, &input);
             executed.push(Executed::Symlink {
@@ -228,7 +243,11 @@ fn build(
             });
         } else {
             write_if_changed(&exe, &executable, 0o755);
-            executed.push(Executed::Spawn(exe_exec_path.clone()));
+            executed.push(if action == "write" {
+                Executed::Write(exe_exec_path.clone())
+            } else {
+                Executed::Spawn(exe_exec_path.clone())
+            });
         }
         write_if_changed(&key_path, &key, 0o644);
     }
@@ -332,7 +351,7 @@ fn link(path: &Path, target: &Path) {
 }
 
 /// The execution log entries for the actions a build ran: a spawn with its
-/// output's file entry, or a symlink action.
+/// output's file entry, or a symlink action. A write action has none.
 fn execlog(executed: &[Executed]) -> Vec<ExecLogEntry> {
     let mut entries = Vec::new();
     for action in executed {
@@ -368,6 +387,7 @@ fn execlog(executed: &[Executed]) -> Vec<ExecLogEntry> {
                     },
                 )),
             }),
+            Executed::Write(_) => {}
         }
     }
     entries
@@ -503,7 +523,7 @@ mod tests {
 
     #[test]
     fn a_symlink_executable_is_made_by_a_symlink_action() {
-        let f = Fixture::new(r#"{"executable": "t.sh", "symlink": true}"#);
+        let f = Fixture::new(r#"{"executable": "t.sh", "action": "symlink"}"#);
         let (executed, code) = f.build(&["//:t"]);
         assert_eq!(code, 0);
         assert_eq!(
@@ -536,6 +556,27 @@ mod tests {
         }
         f.write("t.basil.json", r#"{"executable": "gone.sh"}"#);
         assert_eq!(f.build(&["//:t"]), (vec![], 1));
+        f.write(
+            "t.basil.json",
+            r#"{"executable": "t.sh", "action": "copy"}"#,
+        );
+        assert_eq!(f.build(&["//:t"]), (vec![], 1));
+    }
+
+    #[test]
+    fn a_written_executable_is_left_out_of_the_execution_log() {
+        let f = Fixture::new(r#"{"executable": "t.sh", "action": "write"}"#);
+        let written = || vec![Executed::Write(EXE.to_owned())];
+        assert_eq!(f.build(&["//:t"]), (written(), 0));
+        assert!(execlog(&written()).is_empty());
+        assert_eq!(f.build(&["//:t"]), (vec![], 0), "an action-cache hit");
+
+        f.write("t.sh", "#!/bin/sh\necho 2\n");
+        assert_eq!(f.build(&["//:t"]), (written(), 0));
+        assert_eq!(
+            fs::read_to_string(f.exe()).expect("exe"),
+            "#!/bin/sh\necho 2\n"
+        );
     }
 
     #[test]

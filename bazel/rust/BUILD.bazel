@@ -1,0 +1,17 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "rust_version_test",
+    size = "small",
+    srcs = ["rust_version_test.sh"],
+    args = [
+        "$(rootpath //:MODULE.bazel)",
+        "$(rootpath //:rust-toolchain.toml)",
+        "$(rootpath //:Cargo.toml)",
+    ],
+    data = [
+        "//:Cargo.toml",
+        "//:MODULE.bazel",
+        "//:rust-toolchain.toml",
+    ],
+)

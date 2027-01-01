@@ -107,6 +107,12 @@ impl<'v> ErrorValueRef<'v> {
         self.meta().ancestors.contains(&type_id)
     }
 
+    /// Whether this error's type is `error` itself rather than one derived
+    /// from it.
+    pub(super) fn is_root(self) -> bool {
+        self.meta().ancestors.len() == 1
+    }
+
     pub(super) fn traceback(self) -> bool {
         self.meta().traceback
     }

@@ -57,8 +57,8 @@ impl<'v> values::StarlarkValue<'v> for SleepIter {
     }
     unsafe fn iter_next(&self, _index: usize, heap: Heap<'v>) -> Option<values::Value<'v>> {
         // The tick is where every polling loop sits. The iterator never ends
-        // on a cancel (the loop decides when to leave), but once the root is
-        // cancelled it stops sleeping, so the evaluator's own check ends a
+        // on a cancel (the loop decides when to leave), but once the body is
+        // forced it stops sleeping, so the evaluator's own check ends a
         // loop that is not watching within a few iterations rather than
         // after that many ticks.
         let _ = sleep(&self.signals, Duration::from_millis(self.rate));
@@ -67,8 +67,9 @@ impl<'v> values::StarlarkValue<'v> for SleepIter {
     unsafe fn iter_stop(&self) {}
 }
 
-/// Sleep for `duration` as a safe point: the task's exit instead, once
-/// `ctx.cancellation.root` is cancelled and no `intercept()` is in effect.
+/// Sleep for `duration` as a safe point: a cancelled root does not cut it
+/// short, but once the body is forced ([`Signals::force`]) the task's exit
+/// comes back instead.
 pub(crate) fn sleep(signals: &Signals, duration: Duration) -> Result<(), crate::eval::TaskExit> {
     signals.block(tokio::time::sleep(duration))
 }
@@ -443,10 +444,12 @@ fn builtins_time_methods(registry: &mut MethodsBuilder) {
     /// Blocks the current thread for `ms` milliseconds.
     ///
     /// Returns `None`. The sleep is synchronous; the calling task's thread
-    /// is parked for the full duration. It is a safe point: once
-    /// `ctx.cancellation.root` is cancelled the task exits instead, unless
-    /// `intercept()` is in effect. The task's idle hooks (`ctx.hooks.idle`)
-    /// run meanwhile.
+    /// is parked for the full duration, a cancelled `ctx.cancellation.root`
+    /// included: a loop that should end on a stop reads `root.cancelled`.
+    /// It is a safe point: once the body is forced, a few seconds after the
+    /// signal or at a second one, the sleep ends the task instead, with 130
+    /// (143 for SIGTERM); see `ctx.cancellation` and `docs/axl.md` §17. The
+    /// task's idle hooks (`ctx.hooks.idle`) run meanwhile.
     ///
     /// # Examples
     ///
@@ -484,9 +487,11 @@ fn builtins_time_methods(registry: &mut MethodsBuilder) {
     ///
     /// Each call to `next` sleeps for `ms` milliseconds, then returns the
     /// next tick (starting at `0`). Use `break` to stop iteration. The
-    /// iterator never ends on its own: a loop that owns the ending
-    /// (`ctx.cancellation.intercept()`) checks its token and breaks. Without
-    /// `intercept()`, a cancelled root ends the task at the loop as Ctrl+C asks.
+    /// iterator never ends on its own, a cancelled `ctx.cancellation.root`
+    /// included: a loop that should end on a stop reads `root.cancelled` on
+    /// its tick and breaks. Each tick is a safe point: once the body is
+    /// forced, a few seconds after the signal or at a second one, the task
+    /// ends at the loop; see `ctx.cancellation` and `docs/axl.md` §17.
     ///
     /// # Examples
     ///
@@ -694,81 +699,6 @@ fn builtins_methods(registry: &mut MethodsBuilder) {
             crate::console::preset_templates().map(|(name, slots)| (name, AllocDict(slots))),
         )))
     }
-}
-
-/// Registers the `json` namespace with `encode`, `decode`, and the
-/// fallible `try_decode`. Replaces `LibraryExtension::Json` from the
-/// Starlark stdlib (whose namespace is otherwise replaced — not merged
-/// — when a second `globals.namespace("json", ...)` call lands).
-///
-/// `try_decode` is the reason this exists: Starlark has no try/except,
-/// so a normal `json.decode` failure crashes the entire task. Any I/O
-/// boundary that decodes an untrusted body (HTTP response, subprocess
-/// output, file content from a flaky source) should use `try_decode`
-/// and check the result rather than letting a malformed input bring
-/// down the whole evaluation.
-pub fn register_json(globals: &mut GlobalsBuilder) {
-    #[starlark_module]
-    fn json_members(globals: &mut GlobalsBuilder) {
-        /// Encode a value to a JSON string. Mirrors the Starlark stdlib's
-        /// `json.encode`, with an additional optional `indent` parameter:
-        /// pass a non-negative integer to pretty-print the output with
-        /// that many spaces of indentation per nesting level (newlines
-        /// inserted between elements). Omitting `indent` produces the
-        /// stdlib's compact single-line form.
-        fn encode(
-            #[starlark(require = pos)] x: Value,
-            #[starlark(require = named)] indent: Option<u32>,
-        ) -> anyhow::Result<String> {
-            let Some(width) = indent else {
-                return x.to_json();
-            };
-            let value = x.to_json_value()?;
-            let spaces = vec![b' '; width as usize];
-            let mut buf = Vec::new();
-            let formatter = serde_json::ser::PrettyFormatter::with_indent(&spaces);
-            let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
-            serde::Serialize::serialize(&value, &mut ser)?;
-            Ok(String::from_utf8(buf)?)
-        }
-
-        /// Decode a JSON string. Raises on parse failure. Mirrors the
-        /// Starlark stdlib's `json.decode`. Use `try_decode` instead at
-        /// I/O boundaries where a malformed input would otherwise crash
-        /// the caller.
-        fn decode<'v>(
-            #[starlark(require = pos)] x: &str,
-            heap: Heap<'v>,
-        ) -> anyhow::Result<Value<'v>> {
-            Ok(heap.alloc(serde_json::from_str::<serde_json::Value>(x)?))
-        }
-
-        /// Decode a JSON string. Returns `default` (None by default) on
-        /// parse failure instead of raising. Distinguishing "parse
-        /// failed" from "valid `null` parse": both produce None unless
-        /// the caller passes a sentinel `default`.
-        ///
-        /// # Examples
-        ///
-        /// ```python
-        /// json.try_decode('{"a": 1}')        # {"a": 1}
-        /// json.try_decode("not json")        # None
-        /// json.try_decode("not json", {})    # {}
-        /// json.try_decode("null")            # None  (valid parse)
-        /// json.try_decode("null", "MISS")    # None  (still valid; not the sentinel)
-        /// ```
-        fn try_decode<'v>(
-            #[starlark(require = pos)] x: &str,
-            #[starlark(require = pos)] default: Option<Value<'v>>,
-            heap: Heap<'v>,
-        ) -> anyhow::Result<Value<'v>> {
-            match serde_json::from_str::<serde_json::Value>(x) {
-                Ok(v) => Ok(heap.alloc(v)),
-                Err(_) => Ok(default.unwrap_or_else(Value::new_none)),
-            }
-        }
-    }
-    globals.namespace("json", json_members);
 }
 
 #[starlark_module]

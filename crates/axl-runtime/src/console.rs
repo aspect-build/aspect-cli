@@ -93,7 +93,18 @@ use crate::suggest;
 /// `buildkite_groups = False`), `group_title` (bool: whether this line titles
 /// a log group: every `header`, `phase`, `outcome` and `section` line where
 /// Buildkite sections open, and the `phase` or `section` line that opens a
-/// GitHub Actions group) and `task` (`kind`, `group`, `name`, `path`).
+/// GitHub Actions group), `github_group_title` (bool: whether this line is
+/// the title of a GitHub Actions group, `::group::<title>`, before which
+/// GitHub draws its own disclosure triangle, so a built-in layout leaves the
+/// heading glyph out of a phase's), `task` (`kind`, `group`, `name`, `path`),
+/// `marks` (each verdict's mark, `passed`, `flagged`, `failed` and
+/// `cancelled`: `✓`, `✓`, `✗` and `■`, or the theme's `marks`) and
+/// `icons_on` (bool: the console shows icons, under `emoji` or a theme that
+/// sets `show_icons` under any preset but `agent`, [`Console::shows_icons`];
+/// a built-in layout then puts a phase's emoji after the `▸` of its heading
+/// and group title (before the title alone in a GitHub Actions group's),
+/// and a task's own section's icon before its title, and
+/// the verdict's `timings` carry the phases' emoji).
 ///
 /// On CI a slot prints exactly what its template renders: a non-blank
 /// `header`, `phase`, `outcome` or `section` line also opens the log group,
@@ -110,20 +121,32 @@ use crate::suggest;
 pub enum Slot {
     /// Identity line above the header, shown only on a TTY or a recognized CI
     /// host. Context: `line` (the whole built-in line, pre-styled), `version`,
-    /// `debug_build` (bool), `docs_url`, `highlight_style`, `highlight_reset`.
+    /// `debug_build` (bool), `docs_url`, `highlight_style`, `highlight_reset`,
+    /// and `card`: the logo card's rows, pre-styled, for the first banner of
+    /// a process under a theme with `show_logo`, else empty
+    /// ([`crate::banner::runtime_card`]). `full` and `emoji` print the card
+    /// where there is one, else the line.
     Banner,
-    /// Opening line. Context: `label`, `highlight_style`, `highlight_reset`.
+    /// Opening line. Context: `label`, `icon` (the task's: the theme's
+    /// `task` icon, else 🎬, or empty where the theme hides it; a built-in
+    /// layout shows it after the `▸` where `icons_on`), `theme_sets_icon`
+    /// (whether the theme sets that icon, so a layout can keep a default of
+    /// its own otherwise, as `emoji`'s Buildkite title keeps `:aspect:`),
+    /// `highlight_style`, `highlight_reset`.
     Header,
     /// A phase entry, or the title of a phase's log group where groups open:
     /// a Buildkite section ([`Console::buildkite_groups`]) or a GitHub
     /// Actions group (`group_title`). As a title, the phase's first update
     /// (`text`) prints after it as a `progress` line in the group, without
     /// the phase's `title` and `emoji`.
-    /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
-    /// `text`, `continued` (an update to the phase already shown, rather
-    /// than its start).
+    /// Context: `name` (the phase's id), `retry_of` (the id of the phase it
+    /// retries, or empty), `title`, `emoji` (the theme's `phase.<name>`
+    /// icon, else its `phase.<retry_of>` one, else the phase's own),
+    /// `highlight_style`,
+    /// `highlight_reset`, `text`, `continued` (an update to the phase
+    /// already shown, rather than its start).
     Phase,
-    /// A mid-phase update. Context: `text`; `title`, `emoji`,
+    /// A mid-phase update. Context: `text`; `name`, `retry_of`, `title`, `emoji`,
     /// `highlight_style`, `highlight_reset` when the update names its phase,
     /// but not for an update inside its phase's own group.
     Progress,
@@ -131,15 +154,18 @@ pub enum Slot {
     /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
     /// `cancelled` (the run was cancelled, as by Ctrl+C or SIGTERM, before it
     /// concluded, and exited non-zero, whatever the code: `verb` is then
-    /// `Cancelled`, `glyph` `■`, the TUI's mark for it, and `shortcode`
-    /// `:no_entry:`), `glyph` (`✓` passed or flagged, `✗` failed, which the
-    /// built-in presets draw in `verdict.*`), `shortcode` (a Buildkite
+    /// `Cancelled`, `glyph` the cancelled mark, `■` unless the theme says
+    /// otherwise, and `shortcode` `:no_entry:`), `glyph` (`✓` passed or
+    /// flagged, `✗` failed, or the theme's mark, as `marks` has it, which
+    /// the built-in presets draw in `verdict.*`), `shortcode` (a Buildkite
     /// emoji, `:white_check_mark:`, `:warning:` or `:x:`, for a user's
     /// template; no built-in preset prints it), `verb`, `highlight_style`, `highlight_reset`, `label`,
     /// `exit_code`, `exit`, `elapsed`, `elapsed_ms`, `timing`, `conclusion`,
-    /// `breakdown` (` — 🔨 Build 1.0s`), `plain_breakdown` (the same without
-    /// phase emojis), `timings` (` · Build 1.0s`) and `phases` (every recorded
-    /// phase, the synthetic `init` included: `name`, `title`, `emoji`,
+    /// `breakdown` (` — 🔨 Build 1.0s`, each phase's emoji the theme's
+    /// `phase.<id>` icon if it has one), `plain_breakdown` (the same without
+    /// phase emojis), `timings` (` · Build 1.0s`, with the emojis when
+    /// `icons_on`, ` · 🔨 Build 1.0s`) and `phases` (every recorded phase,
+    /// the synthetic `init` included: `name`, `title`, `emoji`,
     /// `description`, `duration`, `duration_ms`, `interrupted`).
     Verdict,
     /// The heading of the log group everything after the task's own code
@@ -154,12 +180,15 @@ pub enum Slot {
     /// The title of a log group a task or feature opens itself
     /// (`ctx.console.open_group("section", ...)`), such as the Workflows
     /// runner metadata's; rendered only where log groups open, Buildkite's
-    /// or GitHub Actions' (`group_title`). Context: `icon` (a Buildkite emoji
-    /// shortcode, or empty), `title`.
+    /// or GitHub Actions' (`group_title`). Context: `icon` (an emoji, or
+    /// empty), `title`.
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
     /// render prints neither. Context: `id`, `severity` (`warning`,
-    /// `important`, `suggestion` or `note`), `emoji`, `title`, `tip_style`
+    /// `important`, `suggestion` or `note`), `emoji` (the severity's),
+    /// `icon` (the theme's `tip` icon, empty unless it sets one: `full`
+    /// shows it where `icons_on`, and under `emoji` it replaces the
+    /// severity's emoji), `title`, `tip_style`
     /// and `id_style` (the escapes that open `TIP` and the id),
     /// `highlight_style` (the severity's), `highlight_reset`, `show` (how
     /// the tip's id shows: `each`, `first` or `end`, an end-of-run tip; empty
@@ -266,7 +295,7 @@ macro_rules! verdict_text {
 /// A tip's first line, `TIP[id] <emoji> severity: title`; `$emoji` is the
 /// emoji and its space, or nothing.
 macro_rules! tip_line {
-    ($emoji:literal) => {
+    ($emoji:expr) => {
         concat!(
             "{{ tip_style }}TIP{{ highlight_reset }}{{ id_style }}[{{ id }}]{{ highlight_reset }} ",
             $emoji,
@@ -275,24 +304,50 @@ macro_rules! tip_line {
     };
 }
 
-/// The header after its icon.
-macro_rules! header_text {
+/// A slot's named icon, its `icon` key ([`ICONS`]), and a space where the
+/// console shows icons (`icons_on`) and the icon isn't empty, else nothing:
+/// the header's (the theme's `task` icon or 🎬, which the task's heading
+/// takes, [`task_heading`]) and a tip's (the theme's `tip` icon, which the
+/// layouts without `emoji`'s tip emoji take).
+macro_rules! named_icon {
     () => {
-        "{{ highlight_style }}Running{{ highlight_reset }} {{ label }}"
+        "{% if icons_on and icon %}{{ icon }} {% endif %}"
     };
 }
 
-/// The verdict's glyph in its role, `✓` (passed or flagged), `✗` or `■`:
+/// The verdict's mark in its role, the `marks` key's (`✓` passed or
+/// flagged, `✗` failed, `■` cancelled, unless the theme says otherwise):
 /// every built-in preset that marks its verdict uses it.
 macro_rules! verdict_mark {
     () => {
         concat!(
             "{% if cancelled %}",
-            styled!("verdict_cancelled_style", cancelled_glyph!()),
+            styled!("verdict_cancelled_style", "{{ marks.cancelled }}"),
             "{% elif verdict == 'failed' %}",
-            styled!("verdict_failure_style", failure_glyph!()),
+            styled!("verdict_failure_style", "{{ marks.failed }}"),
+            "{% elif verdict == 'flagged' %}",
+            styled!("verdict_success_style", "{{ marks.flagged }}"),
             "{% else %}",
-            styled!("verdict_success_style", success_glyph!()),
+            styled!("verdict_success_style", "{{ marks.passed }}"),
+            "{% endif %}",
+        )
+    };
+}
+
+/// The verdict's verb in its outcome's role, `verdict.verb.passed`,
+/// `.flagged`, `.failed` or `.cancelled`, each `@verdict.verb` unless the
+/// theme says otherwise, picked as [`verdict_mark`] picks the mark.
+macro_rules! verdict_verb {
+    () => {
+        concat!(
+            "{% if cancelled %}",
+            styled!("verdict_verb_cancelled_style", "{{ verb }}"),
+            "{% elif verdict == 'failed' %}",
+            styled!("verdict_verb_failed_style", "{{ verb }}"),
+            "{% elif verdict == 'flagged' %}",
+            styled!("verdict_verb_flagged_style", "{{ verb }}"),
+            "{% else %}",
+            styled!("verdict_verb_passed_style", "{{ verb }}"),
             "{% endif %}",
         )
     };
@@ -302,15 +357,13 @@ macro_rules! verdict_mark {
 /// roles: the verdict line's start and the whole `outcome` heading.
 macro_rules! full_verdict_head {
     () => {
-        concat!(
-            verdict_mark!(),
-            " ",
-            styled!("verdict_verb_style", "{{ verb }}"),
-        )
+        concat!(verdict_mark!(), " ", verdict_verb!())
     };
 }
 
-/// The `full` layout's verdict line, set off by a blank line above it.
+/// The `full` layout's verdict line, set off by a blank line above it,
+/// ending on the phase timings (` · 🔧 Setup 0ms` where the console shows
+/// icons).
 macro_rules! full_verdict {
     () => {
         concat!(
@@ -325,7 +378,6 @@ macro_rules! full_verdict {
 /// The error for a verdict [`verdict_mark`] doesn't know, naming the near
 /// miss and the known ones.
 pub fn unknown_verdict_error(verdict: &str) -> String {
-    const VERDICTS: [&str; 4] = ["passed", "flagged", "failed", "cancelled"];
     format!(
         "unknown verdict {verdict:?}{} (known: {})",
         crate::suggest::did_you_mean(verdict, VERDICTS),
@@ -337,10 +389,12 @@ pub fn unknown_verdict_error(verdict: &str) -> String {
 /// (`task` for its glyph and verb, `task.label` for what runs), a phase's
 /// heading (`phase`, `phase.title`), its updates (`phase.update` for the
 /// glyph, `phase.text`), and the verdict (`verdict.success`,
-/// `verdict.failure`, `verdict.cancelled` for its glyph, `verdict.verb`).
+/// `verdict.failure`, `verdict.cancelled` for its glyph, `verdict.verb` and
+/// the verb's role for each outcome, `verdict.verb.passed`, `.flagged`,
+/// `.failed` and `.cancelled`, which the built-in layouts draw it in).
 /// Every slot gets their escapes ([`Slot`]). With the glyph macros below,
 /// the one place the layout's look is chosen.
-pub const LAYOUT_ROLES: [&str; 10] = [
+pub const LAYOUT_ROLES: [&str; 14] = [
     "task",
     "task.label",
     "phase",
@@ -351,7 +405,20 @@ pub const LAYOUT_ROLES: [&str; 10] = [
     "verdict.failure",
     "verdict.cancelled",
     "verdict.verb",
+    "verdict.verb.passed",
+    "verdict.verb.flagged",
+    "verdict.verb.failed",
+    "verdict.verb.cancelled",
 ];
+
+/// The Aspect logo's Buildkite shortcode: `emoji`'s task icon where its
+/// header titles a Buildkite section and the theme sets no `task` icon, as
+/// the logo has no Unicode emoji.
+macro_rules! aspect_logo {
+    () => {
+        ":aspect:"
+    };
+}
 
 /// A heading's glyph, the task's and each phase's.
 macro_rules! heading_glyph {
@@ -388,11 +455,12 @@ macro_rules! cancelled_glyph {
     };
 }
 
-/// A verdict's glyph, from the glyph macros above, and the `<role>_style`
-/// key it is drawn in: `✓` `passed` or `flagged`, `✗` `failed`, `■`
-/// `cancelled`. With those macros, which the presets' verdicts use, the one
-/// place the marks are chosen: the `glyph` context key and
-/// `ctx.console.mark` read from it.
+/// A verdict's built-in glyph, from the glyph macros above, and the
+/// `<role>_style` key it is drawn in: `✓` `passed` or `flagged`, `✗`
+/// `failed`, `■` `cancelled`. With those macros the one place the default
+/// marks are chosen; a theme's `marks` replace them ([`theme_mark`]), and
+/// the `glyph` and `marks` context keys and `ctx.console.mark` read from
+/// that.
 pub fn verdict_mark(verdict: &str) -> Option<(&'static str, &'static str)> {
     match verdict {
         "passed" | "flagged" => Some((success_glyph!(), "verdict_success_style")),
@@ -400,6 +468,22 @@ pub fn verdict_mark(verdict: &str) -> Option<(&'static str, &'static str)> {
         "cancelled" => Some((cancelled_glyph!(), "verdict_cancelled_style")),
         _ => None,
     }
+}
+
+/// The verdicts a mark is drawn for, as `ctx.console.mark` and a theme's
+/// `marks` name them.
+pub const VERDICTS: [&str; 4] = ["passed", "flagged", "failed", "cancelled"];
+
+/// The mark `theme` draws `verdict` with: its `marks` entry, a flagged
+/// run's falling back to its passed one as the built-in marks do, else
+/// [`verdict_mark`]'s. `None` for a verdict not in [`VERDICTS`].
+pub fn theme_mark<'t>(theme: &'t aspect_theme::Theme, verdict: &str) -> Option<&'t str> {
+    let (default, _) = verdict_mark(verdict)?;
+    let own = |v: &str| theme.marks.get(v).map(String::as_str);
+    Some(match verdict {
+        "flagged" => own("flagged").or_else(|| own("passed")).unwrap_or(default),
+        _ => own(verdict).unwrap_or(default),
+    })
 }
 
 /// `$text` in the role whose escape is the context key `$style`, closed only
@@ -429,16 +513,10 @@ macro_rules! update_line {
     };
 }
 
-/// The task's header as a log group's title, `Running <label>`, with no
-/// emoji or shortcode. It and its siblings ([`group_phase`],
-/// [`group_section`], [`group_outcome`]) are the one title each kind of log
-/// group takes under `full`, `compact` and `agent`, so they never drift
-/// apart; `emoji` takes the siblings on GitHub Actions and leads this one
-/// with `:aspect:`. A preset uses them where `group_title` holds (a
-/// Buildkite section, unless `buildkite_groups` is off, or a GitHub Actions
-/// group; the header titles only the former) and keeps its own form
-/// elsewhere.
-macro_rules! group_header {
+/// The task's header after its glyph (and icon), or after `emoji`'s
+/// `:aspect:` on Buildkite: `Running <label>`, in the theme's `task` and
+/// `task.label` roles.
+macro_rules! task_heading_text {
     () => {
         concat!(
             styled!("task_style", "Running"),
@@ -448,24 +526,96 @@ macro_rules! group_header {
     };
 }
 
-/// A phase's group title (see [`group_header`]): its title alone. A phase's first
-/// update is no part of it: it is the phase's first progress line, inside
-/// the group, rather than its name.
-macro_rules! group_phase {
+/// A phase's title in its role.
+macro_rules! phase_title {
     () => {
         styled!("phase_title_style", "{{ title }}")
     };
 }
 
-/// A task's own section's group title (see [`group_header`]): its title
-/// alone.
-macro_rules! group_section {
+/// The task's heading, `▸ Running <label>`, with no shortcode: every
+/// preset's header that prints one, on a terminal and as a log group's
+/// title, its icon after the glyph where the console shows icons
+/// ([`task_icon`], `▸ 🎬 Running <label>`). It and its
+/// siblings ([`group_phase`], [`group_section`], [`group_outcome`]) are the
+/// one title each kind of log group takes under `full`, `emoji`, `compact`
+/// and `agent`, so they never drift apart, but for `emoji`'s Buildkite
+/// header, `:aspect: Running <label>`. The task's and each phase's title
+/// lead with the heading glyph, as `full`'s terminal headings do, so a
+/// phase stands out from a task's own sections, which have none; a GitHub
+/// Actions group's title leaves it out, as GitHub draws its own triangle
+/// before every group ([`group_phase`]). Where the
+/// console shows icons, a phase's emoji follows the glyph and a section's
+/// icon leads its title. A preset uses them where `group_title`
+/// holds (a Buildkite section, unless `buildkite_groups` is off, or a GitHub
+/// Actions group; the header titles only the former) and keeps its own form
+/// elsewhere.
+macro_rules! task_heading {
     () => {
-        "{{ title }}"
+        concat!(
+            styled!("task_style", heading_glyph!()),
+            " ",
+            named_icon!(),
+            task_heading_text!(),
+        )
     };
 }
 
-/// The outcome's group title (see [`group_header`]): `✓ Passed`,
+/// A phase's heading, `▸ <title>`: `full`'s on a terminal and its group
+/// title (see [`task_heading`]), with the phase's emoji between the glyph
+/// and the title where the console shows icons ([`phase_icon`]),
+/// `▸ 🔨 Build`. Every preset's phase heading has that one shape.
+macro_rules! phase_heading {
+    () => {
+        concat!(
+            styled!("phase_style", heading_glyph!()),
+            " ",
+            phase_icon!(),
+            phase_title!()
+        )
+    };
+}
+
+/// A phase's emoji and a space where the console shows icons (`icons_on`)
+/// and the phase has one, else nothing: the one icon a phase's heading and
+/// group title take ([`phase_heading`]).
+macro_rules! phase_icon {
+    () => {
+        "{% if icons_on and emoji %}{{ emoji }} {% endif %}"
+    };
+}
+
+/// A phase's group title (see [`task_heading`]): its heading, `▸ <title>`,
+/// or nothing for a phase without a title, so it opens no group. A GitHub
+/// Actions group's title (`github_group_title`) leaves the glyph out, as
+/// GitHub draws its own disclosure triangle before every group: `<title>`, or
+/// `🔨 <title>` where the console shows icons. A phase's first update is no
+/// part of it: it is the phase's first progress line, inside the group,
+/// rather than its name.
+macro_rules! group_phase {
+    () => {
+        concat!(
+            "{% if title %}{% if github_group_title %}",
+            phase_icon!(),
+            phase_title!(),
+            "{% else %}",
+            phase_heading!(),
+            "{% endif %}{% endif %}"
+        )
+    };
+}
+
+/// A task's own section's group title (see [`task_heading`]): its title,
+/// with no glyph, led by its icon where the console shows icons
+/// (`🚀 Runner metadata`). A section without a title stays blank, icon or
+/// not, so it opens no group.
+macro_rules! group_section {
+    () => {
+        "{% if icons_on and icon and title %}{{ icon }} {% endif %}{{ title }}"
+    };
+}
+
+/// The outcome's group title (see [`task_heading`]): `✓ Passed`,
 /// `✓ Flagged`, `✗ Failed` or `■ Cancelled`.
 macro_rules! group_outcome {
     () => {
@@ -476,35 +626,30 @@ macro_rules! group_outcome {
 /// The default layout, without emojis. The same text on a terminal and in a
 /// plain CI log.
 ///
-/// Off CI a phase starts with its heading, `▸ Title`, set off by a blank
-/// line; its text and every later update are `▹ …` lines. They are not
-/// indented: indented lines after a progress row are taken for Bazel's
-/// progress area. On CI the log groups take the shared titles
-/// ([`group_header`], [`group_phase`], [`group_section`], [`group_outcome`]), and a
-/// phase's updates are `▹ …` lines in its group.
+/// The header is `▸ Running <label>` everywhere. Off CI a phase starts with
+/// its heading, `▸ Title`, set off by a blank line; its text and every later
+/// update are `▹ …` lines. They are not indented: indented lines after a
+/// progress row are taken for Bazel's progress area. On CI the log groups
+/// take the shared titles ([`task_heading`], [`group_phase`],
+/// [`group_section`], [`group_outcome`]), the header and a phase titled by
+/// the same headings as on a terminal (a GitHub Actions group's phase
+/// title without the glyph, `Build`), and a phase's updates are `▹ …` lines
+/// in its group.
 const FULL: Preset = Preset {
     name: "full",
     verbose: true,
-    banner: "{{ line }}\n\n",
-    header: concat!(
-        "{% if group_title %}",
-        group_header!(),
-        "{% else %}",
-        styled!("task_style", heading_glyph!()),
-        " ",
-        styled!("task_style", "Running"),
-        " ",
-        styled!("task_label_style", "{{ label }}"),
-        "{% endif %}",
+    // Jinja drops one trailing newline, so two keep the blank line under it.
+    banner: concat!(
+        "{% if card %}{% for row in card %}{{ row }}{% if not loop.last %}\n{% endif %}",
+        "{% endfor %}{% else %}{{ line }}{% endif %}\n\n",
     ),
+    header: task_heading!(),
     phase: concat!(
         "{% if group_title %}",
         group_phase!(),
         "{% else %}",
         "{% if not continued %}\n",
-        styled!("phase_style", heading_glyph!()),
-        " ",
-        styled!("phase_title_style", "{{ title }}"),
+        phase_heading!(),
         "{% if text %}\n{% endif %}{% endif %}",
         "{% if text %}",
         update_line!(),
@@ -515,62 +660,45 @@ const FULL: Preset = Preset {
     verdict: full_verdict!(),
     outcome: group_outcome!(),
     section: group_section!(),
-    tip: tip_line!(""),
+    tip: tip_line!(named_icon!()),
 };
 
-/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
-/// phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`) and
-/// `full`'s glyph on the verdict (`→ ✗ Failed`). A phase's heading is set
-/// off by a blank line with its emoji inside the highlight; its first update
-/// and every later one are `→ …` lines under it. Under it a task's own lines take
-/// their `ctx.console.icon` icons.
-///
-/// On Buildkite its header and sections lead with an emoji: the header
-/// with `:aspect:` (`:aspect: Running <label>`), a phase with its own
-/// (`🔨 Build`, or `:aspect: <Title>` for a phase without one) and a task's
-/// own section with its icon, if it has one (`:rocket: Runner metadata`).
-/// The outcome takes the shared title (`✓ Passed`), as every group does on
-/// GitHub Actions, which shows no shortcode. As under every preset, a
-/// phase that runs Bazel and the outcome open expanded (`+++`); the markers
-/// are the runtime's, not the templates'.
+/// `full` with icons on ([`Console::shows_icons`]), plus a header and
+/// tips of its own: `full`'s lines, blank lines, styles and roles, with a
+/// phase's emoji after the glyph of its heading and group title
+/// (`▸ 🔨 Build`, `▸ Setup` for a phase without one; `🔨 Build` and `Setup`
+/// as a GitHub Actions group's title), a task's own
+/// section's icon before its title (`🚀 Runner metadata`), the phases'
+/// emoji in the verdict's timings (`✓ Passed … · 🔨 Build 1.0s`), an
+/// emoji on its tips and a task's own lines' `ctx.console.icon` icons. Its
+/// header on a terminal is `full`'s with icons on, `▸ 🎬 Running <label>`
+/// (the theme's `task` icon in place of 🎬). No host but Buildkite
+/// titles a group with the header; there it is `:aspect: Running <label>`,
+/// as the Aspect logo has no Unicode emoji and Buildkite draws the
+/// shortcode, or the theme's `task` icon in its place
+/// (`🎄 Running <label>`). Elsewhere, GitHub Actions included, the header prints in
+/// view. As under every preset, a phase that runs Bazel and the outcome
+/// open expanded (`+++`); the markers are the runtime's, not the
+/// templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
-    // Jinja drops one trailing newline, so two keep the blank line under it.
-    banner: "{{ line }}\n\n",
+    banner: FULL.banner,
     header: concat!(
-        "{% if group_title %}:aspect: ",
-        group_header!(),
-        "{% else %}→ 🎬 ",
-        header_text!(),
+        "{% if group_title %}{% if not theme_sets_icon %}",
+        aspect_logo!(),
+        " {% elif icon %}{{ icon }} {% endif %}",
+        task_heading_text!(),
+        "{% else %}",
+        task_heading!(),
         "{% endif %}"
     ),
-    phase: concat!(
-        "{% if group_title %}",
-        "{% if buildkite and title %}{{ emoji or ':aspect:' }} {% endif %}",
-        group_phase!(),
-        "{% else %}",
-        "{% if not continued %}",
-        "\n→ {{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}",
-        "{{ title }}{{ highlight_reset }}",
-        "{% if text %}\n{% endif %}{% endif %}",
-        "{% if text %}→ {{ text }}{% endif %}",
-        "{% endif %}",
-    ),
-    progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
-    verdict: concat!(
-        "\n→ ",
-        verdict_mark!(),
-        " ",
-        verdict_text!(),
-        "{{ breakdown }}"
-    ),
-    outcome: group_outcome!(),
-    section: concat!(
-        "{% if buildkite and icon and title %}{{ icon }} {% endif %}",
-        group_section!()
-    ),
-    tip: tip_line!("{{ emoji }} "),
+    phase: FULL.phase,
+    progress: FULL.progress,
+    verdict: FULL.verdict,
+    outcome: FULL.outcome,
+    section: FULL.section,
+    tip: tip_line!("{% if icon %}{{ icon }}{% else %}{{ emoji }}{% endif %} "),
 };
 
 /// The verdict alone on a terminal, on one line, led by `full`'s glyph
@@ -581,7 +709,7 @@ const COMPACT: Preset = Preset {
     name: "compact",
     verbose: false,
     banner: "",
-    header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
+    header: concat!("{% if group_title %}", task_heading!(), "{% endif %}"),
     phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ ", verdict_mark!(), " ", verdict_text!()),
@@ -597,7 +725,7 @@ const AGENT: Preset = Preset {
     name: "agent",
     verbose: false,
     banner: "",
-    header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
+    header: concat!("{% if group_title %}", task_heading!(), "{% endif %}"),
     phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ ", verdict_text!()),
@@ -653,39 +781,117 @@ const ANSWER: Preset = Preset {
     section: "",
     tip: concat!(
         "{% if not (show == 'end' and verdict == 'passed') %}",
-        tip_line!(""),
+        tip_line!(named_icon!()),
         "{% endif %}",
     ),
 };
 
 /// The icons a task's own lines can lead with, by what they mark, for
-/// `ctx.console.icon`: printed under the `emoji` preset alone. The names
-/// are public and stable. The one place that knows the characters, and
-/// where a theme's `icons` would hook in.
-pub const ICONS: [(&str, &str); 5] = [
+/// `ctx.console.icon`: printed under the `emoji` preset, and under every
+/// other but `agent` for a theme that sets `show_icons`; and `day`, the
+/// full-screen console's day dividers' (`theme.icon`), and `tip`, a tip's
+/// first line's ([`Slot::Tip`]), none unless a theme sets one. The names
+/// are public and stable: a theme's `icons` replace them by name
+/// ([`IconsAndMarks`]). The one place that knows the default characters.
+pub const ICONS: [(&str, &str); 8] = [
+    ("task", "🎬"),
     ("lint", "🧹"),
     ("release", "📦"),
     ("dependency", "📐"),
     ("fix", "🛠️"),
     ("reproduce", "🔁"),
+    ("day", ""),
+    ("tip", ""),
 ];
 
-/// `ctx.console.icon(name)` under `preset`: the icon and a space under
-/// `emoji`, `""` under every other preset; an error naming the near miss for
-/// a name [`ICONS`] doesn't hold, under every preset.
-pub fn icon(preset: &str, name: &str) -> Result<String, String> {
-    let Some((_, icon)) = ICONS.iter().find(|(n, _)| *n == name) else {
-        return Err(format!(
-            "unknown icon {name:?}{} (known: {})",
-            crate::suggest::did_you_mean(name, ICONS.map(|(n, _)| n)),
-            ICONS.map(|(n, _)| n).join(", ")
-        ));
-    };
-    Ok(if preset == EMOJI.name {
-        format!("{icon} ")
-    } else {
-        String::new()
-    })
+/// The icon `theme` draws [`ICONS`]' `name` with ([`icon_over`]).
+pub fn theme_icon<'t>(theme: &'t aspect_theme::Theme, name: &str) -> Option<&'t str> {
+    icon_over(&theme.icons, name)
+}
+
+/// [`ICONS`]' `name` as `icons` (a theme's) draw it: its entry (`""`
+/// where it hides the icon), else the built-in one. `None` for a name
+/// [`ICONS`] doesn't hold.
+fn icon_over<'t>(icons: &'t BTreeMap<String, String>, name: &str) -> Option<&'t str> {
+    let (_, builtin) = ICONS.iter().find(|(n, _)| *n == name)?;
+    Some(icons.get(name).map_or(*builtin, String::as_str))
+}
+
+/// The prefix of a theme icon that replaces a phase's declared emoji:
+/// `phase.build` for the phase whose id is `build`.
+const PHASE_ICON_PREFIX: &str = "phase.";
+
+/// What is wrong with the names in `theme`'s `icons` and `marks`, one
+/// warning each, with a did-you-mean: an icon is one of [`ICONS`] or
+/// `phase.<id>`, a mark one of [`VERDICTS`]. Such an entry is inert; the
+/// theme's values were checked when it was read
+/// ([`aspect_theme::Theme::icons`]).
+pub fn theme_icon_mark_warnings(theme: &aspect_theme::Theme) -> Vec<String> {
+    let icon_names = ICONS.map(|(n, _)| n);
+    let icons = theme.icons.keys().filter(|name| {
+        !(icon_names.contains(&name.as_str())
+            || name
+                .strip_prefix(PHASE_ICON_PREFIX)
+                .is_some_and(|id| !id.is_empty()))
+    });
+    let icons = icons.map(|name| {
+        format!(
+            "theme {:?}: \"icons\" names {name:?}, which is not an icon{} (known: {}, {PHASE_ICON_PREFIX}<phase id>)",
+            theme.name,
+            crate::suggest::did_you_mean(name, icon_names),
+            icon_names.join(", ")
+        )
+    });
+    let marks = theme
+        .marks
+        .keys()
+        .filter(|name| !VERDICTS.contains(&name.as_str()))
+        .map(|name| {
+            format!(
+                "theme {:?}: \"marks\" names {name:?}, which is not a verdict{} (known: {})",
+                theme.name,
+                crate::suggest::did_you_mean(name, VERDICTS),
+                VERDICTS.join(", ")
+            )
+        });
+    icons.chain(marks).collect()
+}
+
+/// The theme's icons and marks as a console draws them: the run's theme's
+/// ([`Console::with_palette`]), else the built-in ones.
+#[derive(Debug, Clone, Default)]
+struct IconsAndMarks {
+    /// The theme's `icons`, over [`ICONS`] and a phase's declared emoji.
+    icons: BTreeMap<String, String>,
+    /// Each of [`VERDICTS`]' mark ([`theme_mark`]).
+    marks: BTreeMap<String, String>,
+    /// The theme's `show_icons`.
+    show_icons: bool,
+}
+
+impl IconsAndMarks {
+    /// The built-in icons and marks.
+    fn builtin() -> IconsAndMarks {
+        IconsAndMarks {
+            marks: VERDICTS
+                .iter()
+                .filter_map(|v| Some((v.to_string(), verdict_mark(v)?.0.to_owned())))
+                .collect(),
+            ..IconsAndMarks::default()
+        }
+    }
+
+    /// `theme`'s icons and marks over the built-in ones.
+    fn of(theme: &aspect_theme::Theme) -> IconsAndMarks {
+        IconsAndMarks {
+            icons: theme.icons.clone(),
+            marks: VERDICTS
+                .iter()
+                .filter_map(|v| Some((v.to_string(), theme_mark(theme, v)?.to_owned())))
+                .collect(),
+            show_icons: theme.show_icons,
+        }
+    }
 }
 
 /// Built-in presets, in the order `--help` lists them.
@@ -985,6 +1191,8 @@ pub struct Console {
     /// The `<role>_style` keys and `reset` every slot's context gets; see
     /// [`Console::with_palette`].
     styles: BTreeMap<String, String>,
+    /// The theme's icons and marks; see [`Console::with_palette`].
+    icons_and_marks: IconsAndMarks,
     /// The log group that is open and whether the task's own code has ended;
     /// see [`Console::open_group`].
     groups: Mutex<Groups>,
@@ -1115,6 +1323,7 @@ impl Console {
             warned: Mutex::new(HashSet::new()),
             warnings: Vec::new(),
             styles: layout_styles(None),
+            icons_and_marks: IconsAndMarks::builtin(),
             groups: Mutex::new(Groups::default()),
             log_groups: LogGroups {
                 buildkite: true,
@@ -1187,9 +1396,25 @@ impl Console {
     }
 
     /// This console with [`LAYOUT_ROLES`] styled from `palette`, when the
-    /// console lines carry color ([`Host::color`]).
+    /// console lines carry color ([`Host::color`]), and with the icons and
+    /// marks of `palette`'s theme. Those are not gated on colour: they are
+    /// the run's theme's as `theme.mark` gives them, which under `NO_COLOR`,
+    /// or with neither stream taking colour, is a theme with none of its
+    /// own, so the built-in ones show, as in a run a coding agent starts,
+    /// whose theme has none either (`crate::theme`). Under the `agent`
+    /// preset, which a person can pick too, they are always the built-in
+    /// ones: its reader takes `✗` for a failure, not a theme's `🪨`. They
+    /// are taken once, here: a family's variants share their
+    /// icons and marks, so a variant the run switches to later draws the
+    /// same, and only a test's `theme.testonly_pin` makes `theme.mark` and
+    /// this console differ.
     pub fn with_palette(mut self, palette: &aspect_theme::Palette) -> Console {
         self.styles = layout_styles(self.host.color.then_some(palette));
+        self.icons_and_marks = if self.preset.name == AGENT.name {
+            IconsAndMarks::builtin()
+        } else {
+            IconsAndMarks::of(palette.theme())
+        };
         self
     }
 
@@ -1213,16 +1438,81 @@ impl Console {
         self.preset.name
     }
 
-    /// `ctx.console.mark(verdict)`: the verdict's glyph ([`verdict_mark`])
+    /// `ctx.console.mark(verdict)`: the verdict's mark ([`Console::plain_mark`])
     /// in its theme role when colour is on, the same under every preset; an
     /// error naming the near miss for another verdict.
     pub fn mark(&self, verdict: &str) -> Result<String, String> {
-        let Some((glyph, role)) = verdict_mark(verdict) else {
+        let Some((_, role)) = verdict_mark(verdict) else {
             return Err(unknown_verdict_error(verdict));
         };
         let style = self.styles.get(role).map(String::as_str).unwrap_or("");
         let reset = self.styles.get("reset").map(String::as_str).unwrap_or("");
-        Ok(format!("{style}{glyph}{reset}"))
+        Ok(format!("{style}{}{reset}", self.plain_mark(verdict)))
+    }
+
+    /// The mark of `verdict`, one of [`VERDICTS`], unstyled: the theme's
+    /// ([`theme_mark`]), else the built-in one. The verdict context's
+    /// `glyph`.
+    pub fn plain_mark(&self, verdict: &str) -> &str {
+        self.icons_and_marks
+            .marks
+            .get(verdict)
+            .map_or("", String::as_str)
+    }
+
+    /// Whether this console shows icons: under `emoji`, and under any other
+    /// preset but `agent` where the theme sets `show_icons`. The slots'
+    /// `icons_on` context key and the verdict's `timings`' phase emoji.
+    pub fn shows_icons(&self) -> bool {
+        self.preset.name == EMOJI.name || self.theme_shows_icons()
+    }
+
+    /// Whether the theme puts icons where a layout without emoji has a place
+    /// for them: its `show_icons`, under every preset but `agent`, whose
+    /// reader is a coding agent.
+    fn theme_shows_icons(&self) -> bool {
+        self.icons_and_marks.show_icons && self.preset.name != AGENT.name
+    }
+
+    /// `ctx.console.icon(name)`: the theme's icon of that name, else
+    /// [`ICONS`]', and a space where this console shows icons
+    /// ([`Console::shows_icons`]); `""` where it does not, or for an icon
+    /// the theme hides with `""`. An error naming the near miss for a name
+    /// [`ICONS`] doesn't hold.
+    pub fn icon(&self, name: &str) -> Result<String, String> {
+        let Some(icon) = self.named_icon(name) else {
+            return Err(format!(
+                "unknown icon {name:?}{} (known: {})",
+                crate::suggest::did_you_mean(name, ICONS.map(|(n, _)| n)),
+                ICONS.map(|(n, _)| n).join(", ")
+            ));
+        };
+        Ok(if self.shows_icons() && !icon.is_empty() {
+            format!("{icon} ")
+        } else {
+            String::new()
+        })
+    }
+
+    /// The icon of [`ICONS`]' `name` as the theme draws it: its `icons` entry
+    /// (`""` where it hides the icon), else the built-in one; `None` for a
+    /// name [`ICONS`] doesn't hold. Whether it shows is the caller's.
+    fn named_icon(&self, name: &str) -> Option<&str> {
+        icon_over(&self.icons_and_marks.icons, name)
+    }
+
+    /// The emoji a phase whose id is `id` shows: the theme's `phase.<id>`
+    /// icon, else for a retry its `phase.<retry_of>` one (`phase.build`
+    /// for `build_retry_2`), else `declared`, its `Phase.emoji`.
+    pub fn phase_emoji<'a>(&'a self, id: &str, retry_of: &str, declared: &'a str) -> &'a str {
+        let icon = |id: &str| {
+            self.icons_and_marks
+                .icons
+                .get(&format!("{PHASE_ICON_PREFIX}{id}"))
+        };
+        icon(id)
+            .or_else(|| (!retry_of.is_empty()).then(|| icon(retry_of)).flatten())
+            .map_or(declared, String::as_str)
     }
 
     /// Whether the run is on Buildkite ([`Host::buildkite`]).
@@ -1296,9 +1586,13 @@ impl Console {
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
     /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
     ///   open group ends; a folded one opens `::group::<title>`, the slot
-    ///   rendered with `group_title` true and its ANSI escapes dropped (GitHub
-    ///   prints them as they are in a title); a shown one, or one whose title
-    ///   renders blank, opens none, GitHub showing what is not in a group.
+    ///   rendered with `group_title` and `github_group_title` true and its
+    ///   ANSI escapes dropped (GitHub prints them as they are in a title); a
+    ///   shown one, or one whose title renders blank, opens none, GitHub
+    ///   showing what is not in a group. The task's recorded output gets the
+    ///   title rendered with `github_group_title` false in the command's
+    ///   place, as a replay prints it in view, with no triangle of GitHub's
+    ///   before it.
     ///
     /// A phase whose title renders blank on Buildkite opens no section, so
     /// its lines land in the section still open, the previous phase's.
@@ -1330,14 +1624,19 @@ impl Console {
             end_github_group(&mut groups);
             return false;
         }
-        let rendered = self.render(
-            slot,
-            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }]),
-        );
-        // GitHub prints a group title's escapes as they are.
-        let title =
+        let plain_title = |github_group_title: bool| {
+            let rendered = self.render(
+                slot,
+                minijinja::value::merge_maps([
+                    context.clone(),
+                    minijinja::context! { group_title => true, github_group_title },
+                ]),
+            );
+            // GitHub prints a group title's escapes as they are.
             String::from_utf8_lossy(&bazel::console::ansi::strip(rendered.trim().as_bytes()))
-                .into_owned();
+                .into_owned()
+        };
+        let title = plain_title(true);
         if is_blank_title(&title) {
             // Its lines would land in the open group otherwise.
             end_github_group(&mut groups);
@@ -1357,7 +1656,7 @@ impl Console {
         } else {
             ""
         };
-        github_command(&format!("{end}::group::{escaped}"), &title);
+        github_command(&format!("{end}::group::{escaped}"), &plain_title(false));
         groups.open = Some(key);
         true
     }
@@ -1423,20 +1722,54 @@ impl Console {
         self.render_warning(slot, context, true)
     }
 
+    /// The `emoji` of a `phase` or `progress` render's `context` where the
+    /// theme replaces it: the theme's icon for the phase the context's
+    /// `name` is the id of, or its `retry_of` ([`Console::phase_emoji`]); `None`
+    /// where the context names no phase or the theme keeps its emoji.
+    fn themed_phase_emoji(&self, slot: Slot, context: &JinjaValue) -> Option<JinjaValue> {
+        if !matches!(slot, Slot::Phase | Slot::Progress) {
+            return None;
+        }
+        let text = |key: &str| {
+            context
+                .get_attr(key)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+        };
+        let id = text("name")?;
+        let retry_of = text("retry_of").unwrap_or_default();
+        let declared = text("emoji").unwrap_or_default();
+        let emoji = self.phase_emoji(&id, &retry_of, &declared);
+        (emoji != declared).then(|| minijinja::context! { emoji => emoji })
+    }
+
     /// [`Console::render`], a template that fails to render warning about it
     /// once when `warn`, silently falling back to the preset's when not.
     fn render_warning(&self, slot: Slot, context: JinjaValue, warn: bool) -> String {
+        let themed_emoji = self.themed_phase_emoji(slot, &context);
         // `merge_maps` takes a key from the last map that has it, so a
-        // context's own `group_title` beats the default.
+        // context's own `group_title` or header `icon` beats the default.
         let context = minijinja::value::merge_maps([
             minijinja::context! {
                 group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
+                github_group_title => false,
+            },
+            match slot {
+                Slot::Header => minijinja::context! {
+                    icon => self.named_icon("task"),
+                    theme_sets_icon => self.icons_and_marks.icons.contains_key("task"),
+                },
+                Slot::Tip => minijinja::context! { icon => self.named_icon("tip") },
+                _ => JinjaValue::default(),
             },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
                 task => JinjaValue::from_serialize(&self.task),
+                marks => JinjaValue::from_serialize(&self.icons_and_marks.marks),
+                icons_on => self.shows_icons(),
                 ..context
             },
+            themed_emoji.unwrap_or_default(),
             JinjaValue::from_serialize(&self.styles),
         ]);
         let rendered = match self.overrides.get(&slot) {
@@ -1791,17 +2124,76 @@ mod tests {
         minijinja::context! { label => "test task", highlight_style => "<c>", highlight_reset => "<r>" }
     }
 
+    /// `theme` at 256 colours.
+    fn palette(theme: aspect_theme::Theme) -> aspect_theme::Palette {
+        aspect_theme::Palette::new(theme, Some(aspect_theme::Depth::Ansi256), false)
+    }
+
+    /// The theme `def` defines, as a user's `themes` entry would, with no
+    /// warnings.
+    fn theme(def: serde_json::Value) -> aspect_theme::Theme {
+        let library = aspect_theme::Library {
+            config: [("t".to_owned(), def)].into(),
+            ..Default::default()
+        };
+        let theme = library.load("t").unwrap();
+        assert_eq!(theme.warnings, Vec::<String>::new());
+        theme
+    }
+
+    /// A festive theme of the test's own: a mark for each verdict, icons
+    /// for `lint` and the `build` phase, and `show_icons`.
+    fn festive() -> aspect_theme::Palette {
+        palette(theme(serde_json::json!({
+            "extends": "aspect-dark",
+            "show_icons": true,
+            "icons": {"lint": "📜", "phase.build": "🧸"},
+            "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"},
+        })))
+    }
+
+    /// The built-in `christmas` theme's dark variant.
+    fn christmas() -> aspect_theme::Palette {
+        palette(aspect_theme::Theme::builtin("christmas-dark").unwrap())
+    }
+
+    /// `preset` on Buildkite or not, drawing with `palette`'s glyphs.
+    fn themed(preset: &str, buildkite: bool, palette: &aspect_theme::Palette) -> Console {
+        console(preset, &Overrides::default(), buildkite).with_palette(palette)
+    }
+
+    /// A Build phase's render with its id, `build`, for a theme's
+    /// `phase.build` icon to replace its 🔨.
+    fn named_phase(text: &str) -> JinjaValue {
+        minijinja::context! { name => "build", ..phase(text, false) }
+    }
+
     fn text(t: &str) -> JinjaValue {
         minijinja::context! { text => t }
     }
 
-    /// `emoji` on a terminal: the arrow layout, with an emoji on the header
-    /// and phase lines (`→ 🎬 Running`, `→ 🔨 Build`) and `full`'s glyph on
-    /// the verdict (`→ ✗ Failed`); a phase's updates, its first included,
-    /// are `→ …` lines under its heading.
+    /// `emoji` on a terminal is `full` with emojis: the header and a phase's
+    /// heading with an emoji after the glyph (`▸ 🎬 Running`, `▸ 🔨 Build`;
+    /// a phase without one is `full`'s), and `full`'s `▹` updates, progress
+    /// lines and verdict, the phases' emoji in its `timings` coming from the
+    /// runtime. Its slots but the header and tip are `full`'s own templates.
     #[test]
-    fn emoji_renders_its_terminal_lines() {
+    fn emoji_is_full_with_emojis_on_a_terminal() {
+        for slot in [
+            Slot::Banner,
+            Slot::Phase,
+            Slot::Progress,
+            Slot::Verdict,
+            Slot::Outcome,
+            Slot::Section,
+        ] {
+            assert_eq!(EMOJI.template(slot), FULL.template(slot), "{slot:?}");
+        }
         let c = console("emoji", &Overrides::default(), false);
+        let full = console("full", &Overrides::default(), false);
+        let both = |slot, context: JinjaValue| {
+            (c.render(slot, context.clone()), full.render(slot, context))
+        };
         assert_eq!(
             c.render(
                 Slot::Banner,
@@ -1810,42 +2202,51 @@ mod tests {
             "Aspect CLI v1\n"
         );
         assert_eq!(
-            c.render(Slot::Header, header()),
-            "→ 🎬 <c>Running<r> test task"
+            both(Slot::Header, header()),
+            (
+                "▸ 🎬 Running test task".to_owned(),
+                "▸ Running test task".to_owned()
+            )
         );
         assert_eq!(
-            c.render(Slot::Phase, phase("Building", false)),
-            "\n→ <s>🔨 Build<r>\n→ Building"
+            both(Slot::Phase, phase("Building", false)),
+            (
+                "\n▸ 🔨 Build\n▹ Building".to_owned(),
+                "\n▸ Build\n▹ Building".to_owned()
+            )
         );
-        assert_eq!(
-            c.render(Slot::Phase, phase("", false)),
-            "\n→ <s>🔨 Build<r>"
-        );
-        assert_eq!(
-            c.render(Slot::Phase, phase("12 of 40", true)),
-            "→ 12 of 40",
-            "an update to the phase shown is its own line"
-        );
-        assert_eq!(c.render(Slot::Progress, text("12 of 40")), "→ 12 of 40");
-        assert_eq!(
-            c.render(
-                Slot::Progress,
-                minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "12 of 40" }
-            ),
-            "→ Build · 12 of 40"
-        );
-        assert_eq!(
-            c.render(Slot::Verdict, verdict(true)),
-            "\n→ ✗ Failed test task (exit 3) in 1.2s · 4 tests — 🔨 Build 1.0s"
-        );
+        assert_eq!(c.render(Slot::Phase, phase("", false)), "\n▸ 🔨 Build");
+        let unmarked = [
+            minijinja::context! { title => "Work", emoji => "", text => "" },
+            phase("12 of 40", true),
+        ];
+        for context in unmarked {
+            let (emoji, full) = both(Slot::Phase, context);
+            assert_eq!(emoji, full);
+        }
+        for context in [
+            text("12 of 40"),
+            minijinja::context! { title => "Build", emoji => "🔨", text => "12 of 40" },
+        ] {
+            assert_eq!(
+                both(Slot::Progress, context),
+                ("▹ 12 of 40".to_owned(), "▹ 12 of 40".to_owned())
+            );
+        }
+        let (emoji, full) = both(Slot::Verdict, verdict(true));
+        assert_eq!(emoji, full);
     }
 
     /// `context` as a slot renders for a GitHub Actions group title when
-    /// `github`, `group_title` set as the runtime sets it there; as is for a
-    /// Buildkite render, which takes `group_title` from the console.
+    /// `github`, `group_title` and `github_group_title` set as the runtime
+    /// sets them there; as is for a Buildkite render, which takes `group_title`
+    /// from the console.
     fn with_group_title(context: JinjaValue, github: bool) -> JinjaValue {
         if github {
-            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }])
+            minijinja::value::merge_maps([
+                context,
+                minijinja::context! { group_title => true, github_group_title => true },
+            ])
         } else {
             context
         }
@@ -1864,19 +2265,23 @@ mod tests {
     /// [`with_group_title`].
     fn section_title_context(github: bool) -> JinjaValue {
         with_group_title(
-            minijinja::context! { icon => ":rocket:", title => "Runner metadata" },
+            minijinja::context! { icon => "🚀", title => "Runner metadata" },
             github,
         )
     }
 
     /// `full`, `compact` and `agent` title their log groups alike, with
-    /// `full`'s titles from the shared fragments: the header (no
-    /// `:aspect:`), a phase's title alone (no emoji, `:aspect:` or first
-    /// update), a task's own section's title alone (no icon) and the
-    /// outcome. They are the same on Buildkite and for a line that titles a
-    /// GitHub Actions group, where `emoji`'s are the same too. On a terminal
-    /// `compact` and `agent` print no header or phase line; `answer` and
-    /// `bare` title no group anywhere.
+    /// `full`'s titles from the shared fragments: the header with the
+    /// heading glyph (no `:aspect:`), a phase's heading (the glyph and its
+    /// title, no emoji, `:aspect:` or first update), a task's own section's
+    /// title alone (no glyph or icon) and the outcome. They are the same on
+    /// Buildkite and for a line that titles a GitHub Actions group, but for
+    /// the phase's glyph, which a GitHub Actions group's title leaves out.
+    /// On a terminal `compact` and `agent` print
+    /// no header or phase line; `answer` and `bare` title no group anywhere.
+    /// A phase without a title titles no group under any preset, on
+    /// Buildkite or GitHub Actions, the glyph or `emoji`'s emoji
+    /// notwithstanding.
     #[test]
     fn group_opening_presets_share_fulls_ci_titles() {
         let bk_titles = |preset: &str| {
@@ -1900,8 +2305,8 @@ mod tests {
         assert_eq!(
             full,
             [
-                "Running test task",
-                "Build",
+                "▸ Running test task",
+                "▸ Build",
                 "Runner metadata",
                 "✓ Passed",
                 "✗ Failed",
@@ -1910,8 +2315,6 @@ mod tests {
         assert_eq!(gh_titles("full"), ["Build", "Runner metadata"]);
         for preset in ["compact", "agent"] {
             assert_eq!(bk_titles(preset), full, "{preset}");
-        }
-        for preset in ["emoji", "compact", "agent"] {
             assert_eq!(gh_titles(preset), gh_titles("full"), "{preset}");
         }
         for preset in ["compact", "agent"] {
@@ -1941,58 +2344,213 @@ mod tests {
                 assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
             }
         }
+        for preset in PRESETS {
+            for (buildkite, github) in [(true, false), (false, true)] {
+                let c = console(preset.name, &Overrides::default(), buildkite);
+                let untitled = with_group_title(
+                    minijinja::context! { title => "", emoji => "🔨", text => "Building" },
+                    github,
+                );
+                assert_eq!(
+                    c.render(Slot::Phase, untitled),
+                    "",
+                    "{} (buildkite {buildkite}, github {github})",
+                    preset.name
+                );
+            }
+        }
     }
 
-    /// `emoji` on Buildkite: its header and sections lead with an emoji: the
-    /// header with `:aspect:`, a phase with its own (`:aspect:` for one
-    /// without), a task's own section with its icon (none without one). The
-    /// outcome takes the shared title for each verdict, whatever shortcode
-    /// the context carries.
+    /// A phase's heading glyph is left out of a GitHub Actions group's title
+    /// alone, where GitHub draws its own triangle before every group: under
+    /// every preset, with icons shown or not, a group-titling preset's
+    /// GitHub Actions title is the phase's emoji where icons show and its
+    /// title (`🔨 Build`, `Build`), while its Buildkite title, a terminal's
+    /// heading and the lines GitHub Actions shows in view keep the glyph: a
+    /// phase line with `github_groups` off, or one for a phase shown
+    /// expanded with it on, which opens no group.
     #[test]
-    fn emoji_leads_its_buildkite_sections_with_an_emoji() {
-        let c = console("emoji", &Overrides::default(), true);
-        assert_eq!(
-            c.render(Slot::Header, header()),
-            ":aspect: Running test task"
-        );
-        assert_eq!(
-            c.render(Slot::Phase, phase_title_context(false)),
-            "🔨 Build"
-        );
-        assert_eq!(
-            c.render(
-                Slot::Phase,
-                minijinja::context! { title => "Setup", emoji => "", text => "Running setup" }
-            ),
-            ":aspect: Setup"
-        );
-        assert_eq!(
-            c.render(Slot::Section, section_title_context(false)),
-            ":rocket: Runner metadata"
-        );
-        assert_eq!(
-            c.render(
-                Slot::Section,
-                minijinja::context! { icon => "", title => "Runner metadata" }
-            ),
-            "Runner metadata"
-        );
-        let outcome = |verdict: &str, shortcode: &str, verb: &str| {
-            c.render(
-                Slot::Outcome,
-                minijinja::context! {
-                    verdict, shortcode, verb, cancelled => verb == "Cancelled",
-                    label => "test task", exit_code => 0,
-                },
-            )
+    fn only_a_github_actions_group_title_drops_the_heading_glyph() {
+        let plain = |line: String| {
+            String::from_utf8_lossy(&bazel::console::ansi::strip(line.trim().as_bytes()))
+                .into_owned()
         };
-        assert_eq!(
-            outcome("passed", ":white_check_mark:", "Passed"),
-            "✓ Passed"
-        );
-        assert_eq!(outcome("failed", ":x:", "Failed"), "✗ Failed");
-        assert_eq!(outcome("flagged", ":warning:", "Flagged"), "✓ Flagged");
-        assert_eq!(outcome("failed", ":no_entry:", "Cancelled"), "■ Cancelled");
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        let hidden = palette(aspect_theme::Theme::aspect_dark());
+        for preset in PRESETS {
+            for (icons, p) in [(true, &shown), (false, &hidden)] {
+                let at = format!("{} show_icons={icons}", preset.name);
+                let titles = matches!(preset.name, "full" | "emoji" | "compact" | "agent");
+                let icon = (preset.name == "emoji" || icons) && preset.name != "agent";
+                let title = if icon { "🔨 Build" } else { "Build" };
+                let bk = themed(preset.name, true, p);
+                let bk_title = plain(bk.render(Slot::Phase, phase_title_context(false)));
+                assert_eq!(
+                    bk_title,
+                    if titles {
+                        format!("▸ {title}")
+                    } else {
+                        String::new()
+                    },
+                    "{at} Buildkite"
+                );
+                for (github_actions, github_groups) in [(false, false), (true, false), (true, true)]
+                {
+                    let gh = Console::resolve(
+                        preset.name,
+                        &Overrides::default(),
+                        task(),
+                        &DeclaredPreset::default(),
+                        Host {
+                            github_actions,
+                            ..Host::default()
+                        },
+                    )
+                    .unwrap()
+                    .with_log_groups(true, github_groups)
+                    .with_palette(p);
+                    let at = format!("{at} github={github_actions} github_groups={github_groups}");
+                    let in_view = plain(gh.render(Slot::Phase, phase("", false)));
+                    if matches!(preset.name, "full" | "emoji") {
+                        assert_eq!(in_view, format!("▸ {title}"), "{at} in view");
+                    } else {
+                        assert!(!in_view.contains('▸'), "{at} in view: {in_view:?}");
+                    }
+                    let group = plain(gh.render(Slot::Phase, phase_title_context(true)));
+                    assert_eq!(group, if titles { title } else { "" }, "{at} group title");
+                }
+            }
+        }
+    }
+
+    /// `emoji` titles its log groups alike on Buildkite and GitHub Actions,
+    /// but for the glyph a GitHub Actions group's title leaves out: a phase
+    /// with its own emoji takes it after the glyph (`▸ 🔨 Build`; `🔨 Build`
+    /// on GitHub Actions), one without the glyph alone (`▸ Setup`; `Setup`),
+    /// a task's own section with an icon leads with it
+    /// (`🚀 Runner metadata`) and one without is plain.
+    /// The header, which titles a group on Buildkite alone, is
+    /// `:aspect: Running` there. The outcome takes the shared title for each
+    /// verdict, whatever shortcode the context carries.
+    #[test]
+    fn emoji_titles_phases_and_sections_by_their_own_emoji_on_both_hosts() {
+        for (buildkite, github) in [(true, false), (false, true)] {
+            let host = if buildkite { "buildkite" } else { "github" };
+            let c = console("emoji", &Overrides::default(), buildkite);
+            let render = |slot, context| c.render(slot, with_group_title(context, github));
+            if buildkite {
+                assert_eq!(render(Slot::Header, header()), ":aspect: Running test task");
+            }
+            let glyph = if github { "" } else { "▸ " };
+            assert_eq!(
+                render(Slot::Phase, phase_title_context(false)),
+                format!("{glyph}🔨 Build"),
+                "{host}"
+            );
+            assert_eq!(
+                render(
+                    Slot::Phase,
+                    minijinja::context! { title => "Setup", emoji => "", text => "Running setup" }
+                ),
+                format!("{glyph}Setup"),
+                "{host}"
+            );
+            assert_eq!(
+                render(Slot::Section, section_title_context(false)),
+                "🚀 Runner metadata",
+                "{host}"
+            );
+            assert_eq!(
+                render(
+                    Slot::Section,
+                    minijinja::context! { icon => "", title => "Runner metadata" }
+                ),
+                "Runner metadata",
+                "{host}"
+            );
+            let outcome = |verdict: &str, shortcode: &str, verb: &str| {
+                render(
+                    Slot::Outcome,
+                    minijinja::context! {
+                        verdict, shortcode, verb, cancelled => verb == "Cancelled",
+                        label => "test task", exit_code => 0,
+                    },
+                )
+            };
+            assert_eq!(
+                outcome("passed", ":white_check_mark:", "Passed"),
+                "✓ Passed"
+            );
+            assert_eq!(outcome("failed", ":x:", "Failed"), "✗ Failed");
+            assert_eq!(outcome("flagged", ":warning:", "Flagged"), "✓ Flagged");
+            assert_eq!(outcome("failed", ":no_entry:", "Cancelled"), "■ Cancelled");
+        }
+    }
+
+    /// No built-in preset puts a shortcode in a log group's title, on
+    /// Buildkite or GitHub Actions, or in the header GitHub Actions prints in
+    /// view, but `emoji`'s `:aspect:` on its Buildkite header: the Aspect logo
+    /// has no Unicode emoji. Every other emoji in a title is Unicode, whatever
+    /// the slot, verdict or host.
+    #[test]
+    fn no_preset_titles_a_group_with_a_shortcode_but_the_aspect_logo() {
+        let verdicts = [
+            verdict(false),
+            minijinja::context! { verdict => "flagged", verb => "Flagged", ..verdict(false) },
+            verdict(true),
+            cancelled_verdict(),
+        ];
+        for preset in PRESETS {
+            for (buildkite, github) in [(true, false), (false, true)] {
+                let c = console(preset.name, &Overrides::default(), buildkite);
+                let render = |slot, context| c.render(slot, with_group_title(context, github));
+                let mut titles = vec![
+                    // The header titles no GitHub Actions group: it prints in view.
+                    (Slot::Header, c.render(Slot::Header, header())),
+                    (Slot::Phase, render(Slot::Phase, phase_title_context(false))),
+                    (
+                        Slot::Phase,
+                        render(
+                            Slot::Phase,
+                            minijinja::context! { title => "Setup", emoji => "" },
+                        ),
+                    ),
+                    (
+                        Slot::Section,
+                        render(Slot::Section, section_title_context(false)),
+                    ),
+                ];
+                for v in &verdicts {
+                    titles.push((Slot::Outcome, render(Slot::Outcome, v.clone())));
+                }
+                for (slot, title) in titles {
+                    let title = match (preset.name, slot, buildkite) {
+                        ("emoji", Slot::Header, true) => title
+                            .strip_prefix(":aspect: ")
+                            .unwrap_or_else(|| panic!("emoji's Buildkite header: {title:?}"))
+                            .to_owned(),
+                        _ => title,
+                    };
+                    let parts: Vec<&str> = title.split(':').collect();
+                    let shortcode = parts.len() > 2
+                        && parts[1..parts.len() - 1].iter().any(|name| {
+                            name.chars().any(|c| c.is_ascii_lowercase())
+                                && name.chars().all(|c| {
+                                    c.is_ascii_lowercase()
+                                        || c.is_ascii_digit()
+                                        || "_+-".contains(c)
+                                })
+                        });
+                    assert!(
+                        !shortcode,
+                        "{} {slot:?} buildkite={buildkite}: {title:?}",
+                        preset.name
+                    );
+                }
+            }
+        }
     }
 
     /// No built-in preset's phase heading carries the phase's first update,
@@ -2047,7 +2605,7 @@ mod tests {
                     Slot::Section,
                     true,
                     "metadata",
-                    minijinja::context! { icon => ":rocket:", title => "" },
+                    minijinja::context! { icon => "🚀", title => "" },
                 ),
                 "{preset}: a blank section"
             );
@@ -2118,28 +2676,39 @@ mod tests {
     }
 
     /// `icon` gives each named icon and a space under `emoji` alone, and
-    /// nothing under every other preset.
+    /// nothing under every other preset, with a theme that sets no
+    /// `show_icons`.
     #[test]
     fn icon_is_shown_under_emoji_alone() {
+        let aspect = palette(aspect_theme::Theme::aspect_dark());
         for (name, glyph) in ICONS {
-            assert_eq!(icon("emoji", name).unwrap(), format!("{glyph} "));
+            for c in [
+                console("emoji", &Overrides::default(), false),
+                console("emoji", &Overrides::default(), false).with_palette(&aspect),
+            ] {
+                let shown = if glyph.is_empty() {
+                    String::new()
+                } else {
+                    format!("{glyph} ")
+                };
+                assert_eq!(c.icon(name).unwrap(), shown);
+            }
             for preset in PRESETS.iter().filter(|p| p.name != "emoji") {
-                assert_eq!(
-                    icon(preset.name, name).unwrap(),
-                    "",
-                    "{} {name}",
-                    preset.name
-                );
+                let c = console(preset.name, &Overrides::default(), false).with_palette(&aspect);
+                assert_eq!(c.icon(name).unwrap(), "", "{} {name}", preset.name);
             }
         }
         assert_eq!(
             ICONS,
             [
+                ("task", "🎬"),
                 ("lint", "🧹"),
                 ("release", "📦"),
                 ("dependency", "📐"),
                 ("fix", "🛠️"),
                 ("reproduce", "🔁"),
+                ("day", ""),
+                ("tip", ""),
             ]
         );
     }
@@ -2149,14 +2718,590 @@ mod tests {
     #[test]
     fn an_unknown_icon_fails() {
         for preset in PRESETS {
-            let err = icon(preset.name, "lnt").unwrap_err();
+            let err = console(preset.name, &Overrides::default(), false)
+                .icon("lnt")
+                .unwrap_err();
             assert_eq!(
                 err,
-                "unknown icon \"lnt\"; did you mean \"lint\"? (known: lint, release, dependency, fix, reproduce)",
+                "unknown icon \"lnt\"; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day, tip)",
                 "{}",
                 preset.name
             );
         }
+    }
+
+    /// A theme's `marks` lead every verdict a preset marks, its line and
+    /// its outcome title on a terminal and on Buildkite, and the `glyph`
+    /// and `ctx.console.mark` of each verdict, a flagged run's falling back
+    /// to the passed mark when the theme sets none for it; colour stays the
+    /// `verdict.*` roles'.
+    #[test]
+    fn a_themes_marks_lead_every_verdict() {
+        let flagged =
+            || minijinja::context! { verdict => "flagged", verb => "Flagged", ..verdict(false) };
+        let cases = [
+            (verdict(false), "passed", "🎄"),
+            (flagged(), "flagged", "🔔"),
+            (verdict(true), "failed", "🪨"),
+            (cancelled_verdict(), "cancelled", "⛄"),
+        ];
+        let fest = festive();
+        for preset in PRESETS.iter().filter(|p| p.name != "agent") {
+            for buildkite in [false, true] {
+                let c = themed(preset.name, buildkite, &fest);
+                for (context, name, mark) in &cases {
+                    assert_eq!(c.plain_mark(name), *mark);
+                    assert_eq!(c.mark(name).unwrap(), *mark, "colour off: unstyled");
+                    for slot in [Slot::Verdict, Slot::Outcome] {
+                        let line = c.render(slot, context.clone());
+                        let marked = !matches!(preset.name, "bare" | "answer");
+                        if marked {
+                            assert!(
+                                line.contains(mark) && !line.contains(['✓', '✗', '■']),
+                                "{} {slot:?} buildkite={buildkite}: {line:?}",
+                                preset.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let passed_only = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "marks": {"passed": "🎄"}
+        })));
+        for preset in ["full", "emoji", "compact"] {
+            let c = themed(preset, false, &passed_only);
+            let line = c.render(Slot::Verdict, flagged());
+            assert!(
+                line.contains("🎄 ") && !line.contains('✓'),
+                "{preset}: a flagged run takes the passed mark: {line:?}"
+            );
+            assert_eq!(c.mark("flagged").unwrap(), "🎄");
+        }
+        let bk = themed("full", true, &fest);
+        assert_eq!(bk.render(Slot::Outcome, verdict(true)), "🪨 Failed");
+        assert_eq!(
+            themed("emoji", true, &fest).render(Slot::Outcome, cancelled_verdict()),
+            "⛄ Cancelled"
+        );
+        let coloured = Console::resolve(
+            "full",
+            &Overrides::default(),
+            task(),
+            &DeclaredPreset::default(),
+            Host {
+                color: true,
+                ..Host::default()
+            },
+        )
+        .unwrap()
+        .with_palette(&fest);
+        assert_eq!(
+            coloured.mark("failed").unwrap(),
+            format!("{}🪨{}", fest.sgr("verdict.failure"), aspect_theme::RESET)
+        );
+    }
+
+    /// A theme's `verdict.verb.passed`, `.flagged`, `.failed` and
+    /// `.cancelled` each draw their outcome's verb, on the verdict line and
+    /// the outcome heading, on a terminal and on Buildkite.
+    #[test]
+    fn a_themes_verb_role_draws_its_outcomes_verb() {
+        let verbs = palette(theme(serde_json::json!({
+            "extends": "aspect-dark",
+            "roles": {
+                "verdict.verb.passed": 21, "verdict.verb.flagged": 22,
+                "verdict.verb.failed": 23, "verdict.verb.cancelled": 24,
+            },
+        })));
+        let flagged =
+            || minijinja::context! { verdict => "flagged", verb => "Flagged", ..verdict(false) };
+        let cases = [
+            (verdict(false), "Passed", "verdict.verb.passed"),
+            (flagged(), "Flagged", "verdict.verb.flagged"),
+            (verdict(true), "Failed", "verdict.verb.failed"),
+            (cancelled_verdict(), "Cancelled", "verdict.verb.cancelled"),
+        ];
+        let sgrs: std::collections::BTreeSet<_> =
+            cases.iter().map(|(_, _, role)| verbs.sgr(role)).collect();
+        assert_eq!(sgrs.len(), 4, "four distinct roles: {sgrs:?}");
+        assert!(!sgrs.contains(&verbs.sgr("verdict.verb")));
+        for buildkite in [false, true] {
+            let host = Host {
+                color: true,
+                buildkite,
+                ..Host::default()
+            };
+            let c = Console::resolve(
+                "full",
+                &Overrides::default(),
+                task(),
+                &DeclaredPreset::default(),
+                host,
+            )
+            .unwrap()
+            .with_palette(&verbs);
+            for (context, verb, role) in &cases {
+                let want = format!("{}{verb}{}", verbs.sgr(role), aspect_theme::RESET);
+                for slot in [Slot::Verdict, Slot::Outcome] {
+                    let line = c.render(slot, context.clone());
+                    assert!(
+                        line.contains(&want),
+                        "{role} {slot:?} buildkite={buildkite}: {line:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A theme's `tip` icon leads a tip where icons show under the layouts
+    /// without emoji, and replaces the severity's emoji under `emoji` and
+    /// `bare`; `agent` shows none.
+    #[test]
+    fn a_themes_tip_icon_leads_a_tip() {
+        let tip = || {
+            minijinja::context! {
+                id => "x", severity => "suggestion", emoji => "💡", title => "T",
+                tip_style => "", id_style => "", highlight_style => "", highlight_reset => "",
+            }
+        };
+        let icon = "TIP[x] 🔔 suggestion: T";
+        let plain = "TIP[x] suggestion: T";
+        let shown = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "show_icons": true, "icons": {"tip": "🔔"}
+        })));
+        let hidden = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "icons": {"tip": "🔔"}
+        })));
+        for (preset, with_show_icons, without) in [
+            ("full", icon, plain),
+            ("compact", icon, plain),
+            ("answer", icon, plain),
+            ("emoji", icon, icon),
+            ("bare", icon, icon),
+            ("agent", plain, plain),
+        ] {
+            assert_eq!(
+                themed(preset, false, &shown).render(Slot::Tip, tip()),
+                with_show_icons,
+                "{preset} with show_icons"
+            );
+            assert_eq!(
+                themed(preset, false, &hidden).render(Slot::Tip, tip()),
+                without,
+                "{preset} without show_icons"
+            );
+        }
+    }
+
+    /// `agent` keeps the built-in marks and no icons whatever the theme, for
+    /// a coding agent that reads `✗` as a failure: its outcome, its
+    /// `ctx.console.mark` and its `ctx.console.icon`.
+    #[test]
+    fn agent_keeps_the_built_in_marks() {
+        let fest = festive();
+        for buildkite in [false, true] {
+            let c = themed("agent", buildkite, &fest);
+            assert_eq!(VERDICTS.map(|v| c.mark(v).unwrap()), ["✓", "✓", "✗", "■"]);
+            assert_eq!(c.render(Slot::Outcome, verdict(true)), "✗ Failed");
+            assert_eq!(c.icon("lint").unwrap(), "");
+        }
+    }
+
+    /// A retried phase (`build_retry_2`) takes the theme's icon for its own
+    /// id, else for the phase it retries (`retry_of`), else its own emoji.
+    #[test]
+    fn a_retried_phase_takes_the_icon_of_the_phase_it_retries() {
+        let gift = palette(theme(serde_json::json!({
+            "extends": "aspect-dark",
+            "icons": {"phase.build": "🎁", "phase.test_retry_2": "🍪"}
+        })));
+        let c = themed("emoji", false, &gift);
+        assert_eq!(c.phase_emoji("build_retry_2", "build", "🔨"), "🎁");
+        assert_eq!(
+            c.phase_emoji("test_retry_2", "test", "🧪"),
+            "🍪",
+            "its own id first"
+        );
+        assert_eq!(c.phase_emoji("lint_retry_2", "lint", "🔬"), "🔬");
+        assert_eq!(
+            c.phase_emoji("build_retry_2", "", "🔨"),
+            "🔨",
+            "no retry_of"
+        );
+        let retry = minijinja::context! { name => "build_retry_2", retry_of => "build", ..phase("", false) };
+        assert_eq!(c.render(Slot::Phase, retry), "\n▸ 🎁 Build");
+    }
+
+    /// A theme's marks replace the built-in ones verdict by verdict; a
+    /// flagged run takes its passed mark when it sets none for flagged, as
+    /// the built-in marks share `✓`.
+    #[test]
+    fn a_themes_marks_fall_back_verdict_by_verdict() {
+        let some = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "marks": {"passed": "+", "cancelled": "-"}
+        })));
+        let c = themed("full", false, &some);
+        let got = VERDICTS.map(|v| c.plain_mark(v).to_owned());
+        assert_eq!(got, ["+", "+", "✗", "-"]);
+        let none = themed("full", false, &palette(aspect_theme::Theme::aspect_dark()));
+        assert_eq!(
+            VERDICTS.map(|v| none.plain_mark(v).to_owned()),
+            ["✓", "✓", "✗", "■"]
+        );
+        assert_eq!(
+            VERDICTS.map(|v| Console::bare(task(), Host::default())
+                .plain_mark(v)
+                .to_owned()),
+            ["✓", "✓", "✗", "■"],
+            "no palette"
+        );
+        assert_eq!(
+            theme_mark(&aspect_theme::Theme::aspect_dark(), "nope"),
+            None
+        );
+    }
+
+    /// `show_icons` puts a phase's emoji after the `▸` of its heading and
+    /// group title under `full` (`▸ 🔨 Build`, on a terminal and on
+    /// Buildkite), `compact`'s group title too; not under `agent`, nor
+    /// without it. `emoji` shows it either way.
+    #[test]
+    fn show_icons_puts_a_phases_emoji_where_full_has_a_place() {
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        let hidden = palette(aspect_theme::Theme::aspect_dark());
+        let terminal = |preset: &str, p: &aspect_theme::Palette| {
+            themed(preset, false, p).render(Slot::Phase, phase("", false))
+        };
+        let bk = |preset: &str, p: &aspect_theme::Palette| {
+            themed(preset, true, p).render(Slot::Phase, phase("", false))
+        };
+        assert_eq!(terminal("full", &shown), "\n▸ 🔨 Build");
+        assert_eq!(terminal("full", &hidden), "\n▸ Build");
+        assert_eq!(bk("full", &shown), "▸ 🔨 Build");
+        assert_eq!(bk("full", &hidden), "▸ Build");
+        assert_eq!(bk("compact", &shown), "▸ 🔨 Build");
+        assert_eq!(bk("agent", &shown), "▸ Build");
+        assert_eq!(bk("emoji", &hidden), "▸ 🔨 Build");
+        let no_emoji = minijinja::context! { emoji => "", ..phase("", false) };
+        assert_eq!(
+            themed("full", false, &shown).render(Slot::Phase, no_emoji),
+            "\n▸ Build",
+            "a phase with no emoji"
+        );
+        assert!(themed("full", false, &shown).theme_shows_icons());
+        assert!(!themed("agent", false, &shown).theme_shows_icons());
+        assert!(!themed("full", false, &hidden).theme_shows_icons());
+    }
+
+    /// Under `emoji`, which shows a phase's emoji whatever the theme, a theme
+    /// with `show_icons` adds no second one: each phase heading has one
+    /// emoji, on a terminal and as a Buildkite or GitHub Actions log group's
+    /// title (the last without the glyph), as under `full`, and a task's own
+    /// section's title one icon.
+    #[test]
+    fn emoji_with_show_icons_draws_one_emoji_per_heading() {
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        for preset in ["emoji", "full"] {
+            for (buildkite, github) in [(false, false), (true, false), (false, true)] {
+                let c = themed(preset, buildkite, &shown);
+                let heading = c.render(Slot::Phase, with_group_title(phase("", false), github));
+                let at = format!("{preset} buildkite={buildkite} github={github}");
+                let glyph = if github { "" } else { "▸ " };
+                assert_eq!(
+                    heading.trim_start_matches('\n'),
+                    format!("{glyph}🔨 Build"),
+                    "{at}"
+                );
+                assert_eq!(heading.matches('🔨').count(), 1, "{at}");
+                if buildkite || github {
+                    let section = c.render(
+                        Slot::Section,
+                        with_group_title(section_title_context(false), github),
+                    );
+                    assert_eq!(section, "🚀 Runner metadata", "{at}");
+                }
+            }
+        }
+    }
+
+    /// A task's own section's title takes its icon wherever the console
+    /// shows icons: under `emoji`, and under `full` or `compact` with a
+    /// `show_icons` theme, on Buildkite and GitHub Actions; not under
+    /// `agent`, nor without it. A section without a title stays blank.
+    #[test]
+    fn a_sections_icon_shows_where_icons_show() {
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        let hidden = palette(aspect_theme::Theme::aspect_dark());
+        for (buildkite, github) in [(true, false), (false, true)] {
+            let section = |preset: &str, p: &aspect_theme::Palette| {
+                themed(preset, buildkite, p).render(
+                    Slot::Section,
+                    with_group_title(section_title_context(false), github),
+                )
+            };
+            for preset in ["full", "compact", "emoji"] {
+                assert_eq!(section(preset, &shown), "🚀 Runner metadata", "{preset}");
+            }
+            assert_eq!(section("emoji", &hidden), "🚀 Runner metadata");
+            assert_eq!(section("full", &hidden), "Runner metadata");
+            assert_eq!(section("agent", &shown), "Runner metadata");
+            let untitled = themed("full", buildkite, &shown).render(
+                Slot::Section,
+                with_group_title(minijinja::context! { icon => "🚀", title => "" }, github),
+            );
+            assert_eq!(untitled, "", "buildkite={buildkite}");
+        }
+    }
+
+    /// The task's header takes the `task` icon after its glyph where the
+    /// console shows icons: 🎬, or the theme's `icons.task`, which `""`
+    /// hides; one icon at most, and none under `full` without `show_icons`
+    /// or under `agent`, a coding agent's preset, whatever the theme.
+    /// `emoji`'s Buildkite title leads with `:aspect:` unless the theme
+    /// sets the icon, the one header with the logo: `full`'s Buildkite
+    /// title with `show_icons` takes 🎬. `ctx.console.icon("task")` is the
+    /// theme's icon or 🎬 wherever icons show, never `:aspect:`.
+    #[test]
+    fn the_task_header_takes_its_icon_where_icons_show() {
+        let plain = |line: String| {
+            String::from_utf8_lossy(&bazel::console::ansi::strip(line.trim().as_bytes()))
+                .into_owned()
+        };
+        let plain_theme = palette(aspect_theme::Theme::aspect_dark());
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        let tree = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "show_icons": true, "icons": {"task": "🎄"},
+        })));
+        let hidden = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "show_icons": true, "icons": {"task": ""},
+        })));
+        let label = "Running test task";
+        let cases: &[(&str, &aspect_theme::Palette, &str, &str, &str, &str)] = &[
+            // preset, theme, terminal, Buildkite, icon("task") on each
+            ("full", &plain_theme, "▸ ", "▸ ", "", ""),
+            ("full", &shown, "▸ 🎬 ", "▸ 🎬 ", "🎬 ", "🎬 "),
+            ("full", &tree, "▸ 🎄 ", "▸ 🎄 ", "🎄 ", "🎄 "),
+            ("full", &hidden, "▸ ", "▸ ", "", ""),
+            ("compact", &tree, "", "▸ 🎄 ", "🎄 ", "🎄 "),
+            ("agent", &tree, "", "▸ ", "", ""),
+            ("emoji", &plain_theme, "▸ 🎬 ", ":aspect: ", "🎬 ", "🎬 "),
+            ("emoji", &shown, "▸ 🎬 ", ":aspect: ", "🎬 ", "🎬 "),
+            ("emoji", &tree, "▸ 🎄 ", "🎄 ", "🎄 ", "🎄 "),
+            ("emoji", &hidden, "▸ ", "", "", ""),
+        ];
+        for (preset, p, terminal, bk, icon, bk_icon) in cases {
+            let at = format!("{preset} {:?}", p.theme().icons);
+            let header = |buildkite: bool| {
+                let line = plain(themed(preset, buildkite, p).render(Slot::Header, header()));
+                assert!(
+                    line.matches(['🎬', '🎄']).count() <= 1,
+                    "{at}: one icon at most: {line:?}"
+                );
+                line
+            };
+            let want_terminal = if terminal.is_empty() {
+                String::new()
+            } else {
+                format!("{terminal}{label}")
+            };
+            assert_eq!(header(false), want_terminal, "{at} terminal");
+            assert_eq!(header(true), format!("{bk}{label}"), "{at} Buildkite");
+            assert_eq!(
+                themed(preset, false, p).icon("task").unwrap(),
+                *icon,
+                "{at} icon"
+            );
+            assert_eq!(
+                themed(preset, true, p).icon("task").unwrap(),
+                *bk_icon,
+                "{at} Buildkite icon"
+            );
+        }
+    }
+
+    /// A theme's `phase.<id>` icon replaces the emoji a phase declares, by
+    /// the phase's id (`name`), where the phase's line shows one; a phase
+    /// it names no icon for keeps its own; `""` hides it.
+    #[test]
+    fn a_themes_phase_icon_replaces_the_declared_emoji() {
+        let gift = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "icons": {"phase.build": "🎁"}
+        })));
+        let emoji = themed("emoji", false, &gift);
+        assert_eq!(emoji.render(Slot::Phase, named_phase("")), "\n▸ 🎁 Build");
+        assert_eq!(
+            emoji.render(Slot::Phase, phase("", false)),
+            "\n▸ 🔨 Build",
+            "no id, no theme icon"
+        );
+        assert_eq!(
+            themed("emoji", true, &gift).render(Slot::Phase, named_phase("")),
+            "▸ 🎁 Build"
+        );
+        assert_eq!(emoji.phase_emoji("build", "", "🔨"), "🎁");
+        assert_eq!(emoji.phase_emoji("test", "", "🧪"), "🧪");
+        let mut o = Overrides::default();
+        o.set("progress", "{{ emoji }} {{ text }}".into()).unwrap();
+        assert_eq!(
+            console("emoji", &o, false).with_palette(&gift).render(
+                Slot::Progress,
+                minijinja::context! { text => "x", ..named_phase("") }
+            ),
+            "🎁 x",
+            "a user's progress template gets the theme's icon too"
+        );
+        let hide = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "icons": {"phase.build": ""}
+        })));
+        assert_eq!(
+            themed("emoji", false, &hide).render(Slot::Phase, named_phase("")),
+            "\n▸ Build"
+        );
+    }
+
+    /// A theme's `icons` replace `ctx.console.icon`'s by name, `""` hiding
+    /// one; with `show_icons` they show under every preset but `agent`,
+    /// without it under `emoji` alone.
+    #[test]
+    fn a_themes_icons_replace_hide_and_show() {
+        let def = |show: bool| {
+            palette(theme(serde_json::json!({
+                "extends": "aspect-dark",
+                "icons": {"lint": "🔔", "fix": ""},
+                "show_icons": show,
+            })))
+        };
+        for (show, preset, lint) in [
+            (false, "emoji", "🔔 "),
+            (false, "full", ""),
+            (true, "emoji", "🔔 "),
+            (true, "full", "🔔 "),
+            (true, "compact", "🔔 "),
+            (true, "answer", "🔔 "),
+            (true, "bare", "🔔 "),
+            (true, "agent", ""),
+        ] {
+            let c = themed(preset, false, &def(show));
+            assert_eq!(c.icon("lint").unwrap(), lint, "{preset} show_icons={show}");
+            assert_eq!(c.icon("fix").unwrap(), "", "{preset}: hidden");
+            let release = if lint.is_empty() { "" } else { "📦 " };
+            assert_eq!(
+                c.icon("release").unwrap(),
+                release,
+                "{preset}: the built-in"
+            );
+        }
+    }
+
+    /// The names a theme's `icons` and `marks` may use: [`ICONS`]',
+    /// `phase.<id>` and [`VERDICTS`]; each other one is a warning with a
+    /// did-you-mean. The built-in themes use none other.
+    #[test]
+    fn a_theme_naming_an_unknown_icon_or_mark_is_warned_about() {
+        let t = theme(serde_json::json!({
+            "extends": "aspect-dark",
+            "icons": {"lnt": "x", "phase.build": "y", "phase.": "z", "lint": "w"},
+            "marks": {"faild": "v", "passed": "u"},
+        }));
+        assert_eq!(
+            theme_icon_mark_warnings(&t),
+            [
+                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day, tip, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: task, lint, release, dependency, fix, reproduce, day, tip, phase.<phase id>)",
+                "theme \"t\": \"marks\" names \"faild\", which is not a verdict; did you mean \"failed\"? (known: passed, flagged, failed, cancelled)",
+            ]
+        );
+        for name in aspect_theme::builtin_names() {
+            let t = aspect_theme::Theme::builtin(name).unwrap();
+            assert_eq!(theme_icon_mark_warnings(&t), Vec::<String>::new(), "{name}");
+        }
+    }
+
+    /// A festive theme under `full` and `emoji`, on a terminal: its phase
+    /// icons on the headings, its marks on the verdicts.
+    #[test]
+    fn a_festive_theme_under_full_and_emoji() {
+        let fest = festive();
+        let full = themed("full", false, &fest);
+        assert_eq!(full.render(Slot::Phase, named_phase("")), "\n▸ 🧸 Build");
+        assert!(
+            full.render(Slot::Verdict, verdict(false))
+                .starts_with("\n🎄 Passed test task")
+        );
+        assert_eq!(full.icon("lint").unwrap(), "📜 ");
+        let emoji = themed("emoji", false, &fest);
+        assert_eq!(emoji.render(Slot::Phase, named_phase("")), "\n▸ 🧸 Build");
+        assert!(
+            emoji
+                .render(Slot::Verdict, verdict(true))
+                .starts_with("\n🪨 Failed test task")
+        );
+    }
+
+    /// `full` and `emoji` print the card's rows where the context has one,
+    /// then a blank line, as after the line; `answer`, whose banner is
+    /// `full`'s, is never handed one ([`crate::banner::runtime_card`]).
+    #[test]
+    fn the_banner_is_the_card_where_there_is_one() {
+        let dark = aspect_theme::Palette::aspect_dark(aspect_theme::Depth::Ansi256);
+        let card = vec!["  a  Aspect CLI".to_string(), "  b".to_string()];
+        for preset in ["full", "emoji"] {
+            let c = console(preset, &Overrides::default(), false);
+            assert_eq!(
+                c.render(
+                    Slot::Banner,
+                    crate::banner::console_context(Some(&dark), Some(card.clone()))
+                ),
+                "  a  Aspect CLI\n  b\n",
+                "{preset}"
+            );
+        }
+        let mut o = Overrides::default();
+        o.set("banner", "{{ line }}".into()).unwrap();
+        let line = console("full", &o, false).render(
+            Slot::Banner,
+            crate::banner::console_context(None, Some(card)),
+        );
+        assert!(
+            line.starts_with("Aspect CLI v"),
+            "a template of its own keeps its line: {line:?}"
+        );
+    }
+
+    /// The `christmas` theme under `full` and `emoji`, on a terminal: its
+    /// phase icons on the headings, its marks on the verdicts.
+    #[test]
+    fn christmas_under_full_and_emoji() {
+        let xmas = christmas();
+        let full = themed("full", false, &xmas);
+        assert_eq!(full.render(Slot::Phase, named_phase("")), "\n▸ 🧸 Build");
+        assert!(
+            full.render(Slot::Verdict, verdict(false))
+                .starts_with("\n🎄 Passed test task")
+        );
+        assert_eq!(full.icon("lint").unwrap(), "📜 ");
+        // `emoji` is `full` with each phase's emoji: christmas's
+        // `show_icons` adds no second one.
+        let emoji = themed("emoji", false, &xmas);
+        assert_eq!(emoji.render(Slot::Phase, named_phase("")), "\n▸ 🧸 Build");
+        assert!(
+            emoji
+                .render(Slot::Verdict, verdict(true))
+                .starts_with("\n🪨 Failed test task")
+        );
+        let light = palette(aspect_theme::Theme::builtin("christmas-light").unwrap());
+        assert_eq!(xmas.theme().icons, light.theme().icons);
+        assert_eq!(xmas.theme().marks, light.theme().marks);
+        assert!(light.theme().show_icons);
     }
 
     #[test]
@@ -2169,15 +3314,19 @@ mod tests {
         )
         .unwrap();
         let dark = aspect_theme::Palette::aspect_dark(aspect_theme::Depth::Ansi256);
-        let line = console("full", &o, false)
-            .render(Slot::Banner, crate::banner::console_context(Some(&dark)));
+        let line = console("full", &o, false).render(
+            Slot::Banner,
+            crate::banner::console_context(Some(&dark), None),
+        );
         assert!(line.starts_with("\x1b[38;5;247maspect "), "{line:?}");
         assert!(
             line.ends_with(" · https://aspect.build/go/cli\x1b[0m"),
             "{line:?}"
         );
-        let full = console("full", &Overrides::default(), false)
-            .render(Slot::Banner, crate::banner::console_context(Some(&dark)));
+        let full = console("full", &Overrides::default(), false).render(
+            Slot::Banner,
+            crate::banner::console_context(Some(&dark), None),
+        );
         assert_eq!(
             full,
             format!(
@@ -2233,18 +3382,18 @@ mod tests {
         }
     }
 
-    /// `full` on Buildkite: the task's section is `Running <label>` with no
-    /// `:aspect:`, a phase's section is titled by its heading alone with no
-    /// glyph, and its updates are `▹` lines inside it.
+    /// `full` on Buildkite: the task's section is `▸ Running <label>` with no
+    /// `:aspect:`, a phase's section is titled by its heading alone,
+    /// `▸ <title>`, and its updates are `▹` lines inside it.
     #[test]
     fn full_on_buildkite_titles_its_sections() {
         let c = console("full", &Overrides::default(), true);
-        assert_eq!(c.render(Slot::Header, header()), "Running test task");
+        assert_eq!(c.render(Slot::Header, header()), "▸ Running test task");
         assert_eq!(
             c.render(Slot::Phase, phase("Running setup", false)),
-            "Build"
+            "▸ Build"
         );
-        assert_eq!(c.render(Slot::Phase, phase("", false)), "Build");
+        assert_eq!(c.render(Slot::Phase, phase("", false)), "▸ Build");
         assert_eq!(
             c.render(Slot::Progress, text("Uploading results")),
             "▹ Uploading results"
@@ -2271,7 +3420,7 @@ mod tests {
             ),
             (
                 "emoji",
-                "\n→ ■ Cancelled test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
+                "\n■ Cancelled test task (exit 8) in 1.2s · 4 tests · Build 1.0s",
                 "■ Cancelled",
             ),
             (
@@ -2459,15 +3608,15 @@ mod tests {
             "→ Passed test task in 1.2s · 4 tests"
         );
         assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
-        assert_eq!(bk.render(Slot::Header, header()), "Running test task");
+        assert_eq!(bk.render(Slot::Header, header()), "▸ Running test task");
         assert_eq!(
             bk.render(Slot::Phase, phase("Running setup", false)),
-            "Build"
+            "▸ Build"
         );
         assert_eq!(
             bk.render(
                 Slot::Section,
-                minijinja::context! { icon => ":rocket:", title => "Runner metadata" }
+                minijinja::context! { icon => "🚀", title => "Runner metadata" }
             ),
             "Runner metadata"
         );

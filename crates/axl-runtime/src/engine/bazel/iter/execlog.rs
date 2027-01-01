@@ -525,11 +525,11 @@ mod tests {
     }
 
     /// Blocking iteration must stay a safe point: with no end-of-stream in sight,
-    /// a cancelled run has to end the loop rather than wait in it.
+    /// a forced body has to end the loop rather than wait in it.
     ///
     /// Timed out because the regression is a park, not a wrong answer: the
     /// channel below is never written to and never closed, so an `iter_next` that
-    /// missed the cancel waits forever and reports nothing.
+    /// missed the force waits forever and reports nothing.
     #[test]
     fn iteration_ends_on_a_cancel_rather_than_parking() {
         let outcome = crate::test::with_timeout(std::time::Duration::from_secs(10), || {

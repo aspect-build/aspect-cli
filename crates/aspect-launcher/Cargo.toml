@@ -2,7 +2,6 @@
 name = "aspect-launcher"
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -10,11 +9,15 @@ readme.workspace = true
 rust-version.workspace = true
 default-run = "aspect"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "aspect"
 path = "src/main.rs"
 
 [dependencies]
+aspect-home = { path = "../aspect-home" }
 aspect-telemetry = {path = "../aspect-telemetry" }
 clap = "4.5.41"
 dirs = "6.0.0"

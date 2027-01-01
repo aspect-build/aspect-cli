@@ -950,7 +950,7 @@ quits = task(summary = "Test fixture.", implementation = _impl)
     std::fs::write(dir.path().join(".aspect").join("fixture.axl"), QUITS).expect("fixture");
     for (preset, want) in [
         ("full", "\n■ Cancelled quits task (exit 8) "),
-        ("emoji", "\n→ ■ Cancelled quits task (exit 8) "),
+        ("emoji", "\n■ Cancelled quits task (exit 8) "),
         ("compact", "→ ■ Cancelled quits task (exit 8) "),
         ("agent", "→ Cancelled quits task (exit 8) "),
     ] {
@@ -2102,9 +2102,9 @@ fn a_stop_ends_a_long_running_file_as_it_loads() {
 
 /// A stop while a file's own code runs long as the AXL loads leaves the
 /// files loaded after it to load and register their tasks: the root
-/// module's `use_task` files load in path order, so `zzz_later.axl` loads
-/// after `aaa_spin.axl` is stopped, and the task it defines is still found
-/// and its run kept as stopped while loading.
+/// module's `use_task` files load in declaration order, so `zzz_later.axl`
+/// loads after `aaa_spin.axl` is stopped, and the task it defines is still
+/// found and its run kept as stopped while loading.
 #[test]
 fn a_stop_while_a_file_loads_keeps_a_task_loaded_after_it() {
     let spins = "print(\"ready\")\n\ndef _impl(ctx):\n    return 0\n\n\
@@ -2123,8 +2123,8 @@ fn a_stop_while_a_file_loads_keeps_a_task_loaded_after_it() {
                 (".aspect/lib/zzz_later.axl", later),
                 (
                     "MODULE.aspect",
-                    "use_task(\".aspect/lib/zzz_later.axl\", \"later\")\n\
-                     use_task(\".aspect/lib/aaa_spin.axl\", \"spin\")\n",
+                    "use_task(\".aspect/lib/aaa_spin.axl\", \"spin\")\n\
+                     use_task(\".aspect/lib/zzz_later.axl\", \"later\")\n",
                 ),
             ],
             &[],

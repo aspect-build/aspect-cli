@@ -9,7 +9,6 @@ rust_library(
         "//crates/axl-proto:__pkg__",
     ],
     deps = [
-        "//crates/axl-types",
         "@crates//allocative",
         "@crates//anyhow",
         "@crates//derive_more",

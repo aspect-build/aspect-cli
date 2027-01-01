@@ -163,7 +163,7 @@ def fold_build(state: dict, now_ms: int) -> None:
 
 # What a dropped build's summary adds to the run's sums
 # (`builds_dropped_summary`), as a record's `dropped` sums them.
-_DROPPED_SUMS = ["targets_failed_own", "targets_blocked", "tests_failed", "tests_failed_to_build"]
+_DROPPED_SUMS = ["targets_failed_own", "target_pattern_failures", "targets_blocked", "tests_failed", "tests_failed_to_build"]
 
 # What a folded build keeps for its tabs.
 _BUILD_KEYS = ["option_origins", "counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]
@@ -563,11 +563,6 @@ def screen_name(state: dict) -> str:
         return "pane"
     return _SCREENS.get(state.get("mode"), "run_view")
 
-def screen_has_keys(state: dict) -> bool:
-    """Whether a full-screen view (a run, History, Workspaces) has the
-    keys: whatever is shown that is not the pane (`on_pane`)."""
-    return not on_pane(state)
-
 tui_runs = namespace(
     real_path = real_path,
     end_build = end_build,
@@ -585,7 +580,6 @@ tui_runs = namespace(
     run_of = run_of,
     on_pane = on_pane,
     screen_name = screen_name,
-    screen_has_keys = screen_has_keys,
     show_run = show_run,
     take_event = take_event,
     use_context = use_context,

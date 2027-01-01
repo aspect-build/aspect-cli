@@ -19,6 +19,7 @@ pub mod links;
 pub mod module;
 pub mod out;
 pub mod project_root;
+mod settings;
 mod ssh;
 pub mod startup;
 pub mod suggest;

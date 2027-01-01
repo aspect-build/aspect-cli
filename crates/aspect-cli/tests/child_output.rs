@@ -7,7 +7,11 @@
 //! screen's dump of the task's output is never spliced with a child's.
 //! What the CLI writes to stdout is never linked, while `print()` on
 //! stderr is, and a screen's dump links again only what `print()` linked.
-//! A child's output a poller read to its end is closed.
+//! In Terminal.app, the URLs `print()` writes out beside its links bring
+//! the tip on how to open them, as a build's console's do.
+//! A child's output a poller read to its end is closed. A child's
+//! `output_log(...)` has its output, redacted of the run's secrets, in order
+//! where the CLI's stdout and stderr are one file.
 
 mod common;
 #[cfg(unix)]
@@ -50,6 +54,48 @@ def _dumpsplice(ctx):
     return 0
 
 partial = task(implementation = _partial, summary = "A child's partial lines.")
+
+def _logged(ctx, script, path):
+    ctx.std.process.command("sh").args(["-c", script]).output_log(path).spawn().wait()
+    return ctx.std.fs.read_to_string(path)
+
+def _outputlog(ctx):
+    dir = ctx.std.fs.mkdtemp(prefix = "output-log-")
+    path = dir + "/sub/child.log"
+    log = _logged(ctx, "echo err-1 >&2; echo out-1; printf partial; sleep 0.3; printf ' rest\\n'; printf tail", path)
+    ctx.std.io.stderr.write("LOG=%r\n" % log)
+    ctx.std.io.stderr.write("PRIVATE=%s\n" % (ctx.std.fs.metadata(path).mode & 0o777 == 0o600))
+    ctx.std.io.stderr.write("RELATIVE=%r\n" % _logged(ctx, "echo rel", "relative.log"))
+    out_only = dir + "/out-only.log"
+    ctx.std.process.command("sh").args(["-c", "echo kept; echo dropped >&2"]).stderr("null").output_log(out_only).spawn().wait()
+    ctx.std.io.stderr.write("OUTONLY=%r\n" % ctx.std.fs.read_to_string(out_only))
+    refusals = [
+        ("exists", lambda: ctx.std.process.command("true").output_log(path).spawn()),
+        ("bothset", lambda: ctx.std.process.command("true").stdout("null").stderr("null").output_log(dir + "/2").spawn()),
+        ("interactive", lambda: ctx.std.process.command("true").interactive(True).output_log(dir + "/3").spawn()),
+        ("exec", lambda: ctx.std.process.command("true").output_log(dir + "/4").exec()),
+        ("terminal", lambda: ctx.std.process.command("true").output_log(dir + "/5").run_with_terminal()),
+    ]
+    for name, spawn in refusals:
+        err, _ = catch(spawn)
+        ctx.std.io.stderr.write("REFUSED-%s=%s\n" % (name, err != None and "output_log" in err.message))
+    ctx.std.io.stderr.write("KEPT=%r\n" % ctx.std.fs.read_to_string(path))
+    err, _ = catch(lambda: ctx.std.process.command(dir + "/no-such-program").output_log(dir + "/6").spawn())
+    ctx.std.io.stderr.write("SPAWNFAILED=%s\n" % (err != None))
+    ctx.std.io.stderr.write("UNCREATED=%s\n" % [n for n in ["2", "3", "4", "5", "6"] if ctx.std.fs.exists(dir + "/" + n)])
+    ctx.std.fs.remove_dir_all(dir)
+    return 0
+
+def _outputlogmerged(ctx):
+    dir = ctx.std.fs.mkdtemp(prefix = "output-log-")
+    token = ctx.args.token
+    script = "echo a; echo b >&2; echo c; echo d >&2; printf 'key %s'; sleep 0.2; printf '%s end\\n'; printf e" % (token[:4], token[4:])
+    ctx.std.io.stderr.write("LOG=%r\n" % _logged(ctx, script, dir + "/child.log"))
+    ctx.std.fs.remove_dir_all(dir)
+    return 0
+
+outputlog = task(implementation = _outputlog, summary = "A child's output passed on and written to its output log.")
+outputlogmerged = task(implementation = _outputlogmerged, summary = "A child's output log when the CLI's stdout and stderr are one file.", args = {"token": args.string(secret = True)})
 dumpsplice = task(implementation = _dumpsplice, summary = "The exit's dump while a grandchild writes stderr.")
 
 def _tstpdump(ctx):
@@ -434,6 +480,7 @@ def _dumpunlinked(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     print("PRINT-LINE .aspect/tasks.axl")
+    print("MIXED-LINE https://example.com .aspect/tasks.axl")
     print("UNLINKED-LINE " + unlinked(".aspect/tasks.axl"))
     ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
     ctx.std.io.stderr.write("STDERR-LINE .aspect/tasks.axl\n")
@@ -511,6 +558,104 @@ fn a_childs_partial_lines_are_passed_on_whole_and_in_order() {
     assert!(
         at(&log, "partial rest\n") < at(&log, "tail\n") && at(&log, "tail\n") < at(&log, "AFTER"),
         "output.log keeps the child's lines whole, the CLI's after:\n{log}"
+    );
+}
+
+/// `output_log(path)` writes the stream as the CLI reads it, partial lines
+/// and all, while what the CLI passes on is as without it; the file is
+/// private, and the spawns it cannot serve are refused.
+#[test]
+fn an_output_log_has_the_childs_output() {
+    let (output, log) = run("outputlog");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        shown.starts_with("out-1\npartial rest\ntail"),
+        "the child's stdout, as without a log:\n{shown}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Here the CLI's stdout and stderr are two pipes, so the log's order
+    // across the child's streams is not fixed: take stderr's line out.
+    let logged = stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("LOG="))
+        .unwrap_or_else(|| panic!("no LOG= line:\n{stderr}"));
+    assert_eq!(
+        logged.matches(r"err-1\n").count(),
+        1,
+        "stderr's line once:\n{stderr}"
+    );
+    assert_eq!(
+        logged.replace(r"err-1\n", ""),
+        r#""out-1\npartial rest\ntail""#,
+        "stdout raw, partial line and all:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("PRIVATE=True"),
+        "the log is private:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(r#"RELATIVE="rel\n""#),
+        "a relative path is the CLI's working directory's:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(r#"OUTONLY="kept\n""#),
+        "with stderr set, only stdout:\n{stderr}"
+    );
+    for refusal in ["exists", "bothset", "interactive", "exec", "terminal"] {
+        assert!(
+            stderr.contains(&format!("REFUSED-{refusal}=True")),
+            "{refusal} refused:\n{stderr}"
+        );
+    }
+    assert_eq!(
+        stderr.lines().find_map(|l| l.strip_prefix("KEPT=")),
+        Some(logged),
+        "an existing file is left as it was:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("SPAWNFAILED=True"),
+        "a missing program fails:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("UNCREATED=[]"),
+        "a refused or failed spawn leaves no log:\n{stderr}"
+    );
+    assert!(
+        log.contains("out-1\n"),
+        "output.log still has the child's lines:\n{log}"
+    );
+}
+
+/// Where the CLI's stdout and stderr are one file, the output log has the
+/// child's two streams in the order it wrote them.
+#[test]
+fn an_output_log_keeps_the_order_of_merged_streams() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
+    let both = std::fs::File::create(dir.path().join("both")).expect("both");
+    let status = common::aspect_command()
+        .arg("outputlogmerged")
+        .arg("--token=SECRET123XYZ")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .stdin(Stdio::null())
+        .stdout(both.try_clone().expect("clone"))
+        .stderr(both)
+        .status()
+        .expect("running `aspect outputlogmerged`");
+    let text = std::fs::read_to_string(dir.path().join("both")).expect("both");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(r#"LOG="a\nb\nc\nd\nkey <REDACTED> end\ne""#),
+        "the log keeps the child's order across its streams, a secret split across reads redacted:\n{text}"
     );
 }
 
@@ -2123,6 +2268,74 @@ fn a_dump_never_erases_a_childs_unended_line() {
     );
 }
 
+/// `task` in a scratch workspace with `TASKS`, run to its end on a 120x40
+/// pty ([`pty::run`]) with `env`: its exit status and what it wrote.
+#[cfg(unix)]
+fn on_a_pty_to_the_end(task: &str, env: &[(&str, &str)]) -> (std::process::ExitStatus, String) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
+    let mut cmd = common::aspect_command();
+    cmd.arg(task)
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .envs(env.iter().copied());
+    pty::run(cmd, (120, 40))
+}
+
+/// A task with no build whose `print()` names a file: in Terminal.app the
+/// URL written beside its link brings the end-of-task tip on how to open
+/// one, with how to leave the URLs out; a terminal that shows links gets
+/// neither, nor does Terminal.app with `console.write_link_urls` `never`.
+#[cfg(unix)]
+#[test]
+fn printed_links_alone_bring_the_terminal_app_tip() {
+    let base = [
+        ("TERM", "xterm-256color"),
+        ("NO_COLOR", "1"),
+        ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+    ];
+    let run = |extra: &[(&str, &str)]| {
+        let env: Vec<(&str, &str)> = base.iter().chain(extra).copied().collect();
+        let (status, text) = on_a_pty_to_the_end("stdoutlinks", &env);
+        assert!(status.success(), "{extra:?}: {status:?}: {text}");
+        text
+    };
+
+    let text = run(&[("TERM_PROGRAM", "Apple_Terminal")]);
+    assert!(
+        text.contains("PRINT-LINE \x1b]8;;vscode://file/") && text.contains(" <vscode://file/"),
+        "the URL written beside the printed path: {text}"
+    );
+    assert!(text.contains("TIP[terminal-app-links]"), "the tip: {text}");
+    assert!(
+        text.contains(
+            "  To leave these URLs out, run `aspect settings set console.write_link_urls never`"
+        ),
+        "{text}"
+    );
+
+    let text = run(&[("TERM_PROGRAM", "iTerm.app")]);
+    assert!(
+        text.contains("PRINT-LINE \x1b]8;;vscode://file/") && !text.contains(" <vscode://"),
+        "a link, no URL beside: {text}"
+    );
+    assert!(!text.contains("terminal-app-links"), "no tip: {text}");
+
+    let text = run(&[
+        ("TERM_PROGRAM", "Apple_Terminal"),
+        ("ASPECT_WRITE_LINK_URLS", "never"),
+    ]);
+    assert!(!text.contains(" <vscode://"), "no URL: {text}");
+    assert!(!text.contains("terminal-app-links"), "no tip: {text}");
+}
+
 /// `ctx.std.io.stdout.write` never links a path nor writes a URL beside
 /// it, on the terminal stderr is on (Terminal.app's, which writes the URL
 /// out) or in a file, while `print()` of the same path on stderr does both.
@@ -2166,8 +2379,67 @@ fn stdout_is_never_linked_where_print_is() {
     );
 }
 
+/// `aspect settings set console.editor none`, from no
+/// `~/.aspect/config.json` at all, leaves the URL out that Terminal.app gets
+/// written beside a path, and the link with it; `aspect settings set
+/// console.editor vscode` puts it back.
+#[cfg(unix)]
+#[test]
+fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let home_dir = home.path().to_str().expect("utf-8 home");
+    let printed = |editor: &str| {
+        let status = Command::new(aspect_cli())
+            .args(["settings", "set", "console.editor", editor])
+            .current_dir(home.path())
+            .env_clear()
+            .envs(base_env())
+            .env("HOME", home.path())
+            .env("ASPECT_CLI_CACHE", home.path().join("cache"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("aspect settings set");
+        assert!(
+            status.success(),
+            "aspect settings set console.editor {editor}"
+        );
+        let env = [
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "Apple_Terminal"),
+            ("HOME", home_dir),
+        ];
+        let (mut child, chunks, _dir) = on_a_pty_with("stdoutlinks", None, &env);
+        let status = wait_bounded(&mut child, 60, &chunks);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        assert!(status.success(), "{status:?}: {text:?}");
+        text.split('\n')
+            .find(|l| l.contains("PRINT-LINE"))
+            .unwrap_or_else(|| panic!("no PRINT-LINE: {text:?}"))
+            .to_string()
+    };
+    let none = printed("none");
+    let written: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(home.path().join(".aspect/config.json")).expect("written"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        written,
+        serde_json::json!({"settings": {"console": {"editor": "none"}}})
+    );
+    assert!(
+        !none.contains("://") && !none.contains("\x1b]8;;"),
+        "no URL, no link: {none:?}"
+    );
+    let vscode = printed("vscode");
+    assert!(vscode.contains("vscode://file/"), "{vscode:?}");
+}
+
 /// A screen's dump leaves each line as linked as it was written: a path
-/// `print()`ed is linked again (its URL beside it on Terminal.app), as is
+/// `print()`ed is linked again (its URL beside it on Terminal.app, unless
+/// `console.write_link_urls` is `never`), as is
 /// a child's stderr, console output the dump links itself; one in
 /// `unlinked`, and what was written to stdout or with `ctx.std.io.stderr`,
 /// are not, a child's stdout written in parts that split a character and a
@@ -2178,13 +2450,16 @@ fn stdout_is_never_linked_where_print_is() {
 #[cfg(unix)]
 #[test]
 fn a_dump_links_print_and_console_output_only() {
-    for apple in [false, true] {
+    for (apple, never) in [(false, false), (true, false), (true, true)] {
         let mut env = vec![
             ("TERM", "xterm-256color"),
             ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
         ];
         if apple {
             env.push(("TERM_PROGRAM", "Apple_Terminal"));
+        }
+        if never {
+            env.push(("ASPECT_WRITE_LINK_URLS", "never"));
         }
         let (mut child, chunks, dir) = on_a_pty_with("dumpunlinked", None, &env);
         let status = wait_bounded(&mut child, 60, &chunks);
@@ -2197,36 +2472,41 @@ fn a_dump_links_print_and_console_output_only() {
             dumped
                 .split('\n')
                 .find(|l| l.contains(tag))
-                .unwrap_or_else(|| panic!("apple={apple}: no {tag} dumped: {dumped:?}"))
+                .unwrap_or_else(|| {
+                    panic!("apple={apple} never={never}: no {tag} dumped: {dumped:?}")
+                })
                 .to_string()
         };
         // Its URL already written beside it where the copy was made, the
         // dump leaves a printed line as it is on Terminal.app; the child's
-        // line, linked by none before, is linked by the dump on both.
-        for tag in ["PRINT-LINE", "CHILD-LINE"] {
+        // line, linked by none before, is linked by the dump on both. With
+        // `console.write_link_urls` `never`, each keeps its link and no URL beside,
+        // a line naming a web URL too, which the dump links again only when
+        // it writes no URLs out.
+        for tag in ["PRINT-LINE", "MIXED-LINE", "CHILD-LINE"] {
             let l = line(tag);
-            let linked = if apple {
+            let linked = if apple && !never {
                 l.contains("<")
             } else {
-                l.contains("\x1b]8;;vscode://file/")
+                l.contains("\x1b]8;;vscode://file/") && !l.contains(" <")
             };
             assert!(
                 linked && l.contains("vscode://file/"),
-                "apple={apple}: {tag} linked: {l:?}"
+                "apple={apple} never={never}: {tag} linked: {l:?}"
             );
         }
         for tag in ["UNLINKED-LINE", "STDOUT-LINE", "STDERR-LINE"] {
             let l = line(tag);
             assert!(
                 !l.contains("vscode://") && !l.contains('\x1b'),
-                "apple={apple}: {tag} unlinked, unmarked: {l:?}"
+                "apple={apple} never={never}: {tag} unlinked, unmarked: {l:?}"
             );
         }
         let split = line("SPLIT-LINE");
         assert!(
             split.contains("caf\u{e9} \x1b[31mred\x1b[0m SPLIT-LINE .aspect/tasks.axl")
                 && !split.contains("vscode://"),
-            "apple={apple}: whole and unlinked: {split:?}"
+            "apple={apple} never={never}: whole and unlinked: {split:?}"
         );
         let mut read = 0;
         for entry in common::history_entries(&dir.path().join("history")) {
@@ -2242,7 +2522,10 @@ fn a_dump_links_print_and_console_output_only() {
                 }
             }
         }
-        assert!(read >= 2, "apple={apple}: the task's files read: {read}");
+        assert!(
+            read >= 2,
+            "apple={apple} never={never}: the task's files read: {read}"
+        );
     }
 }
 
@@ -2278,4 +2561,43 @@ fn a_polled_childs_pipes_are_closed_at_their_end() {
     let (two, twelve) = line.split_once(' ').expect("two counts");
     let (two, twelve): (i64, i64) = (two.parse().unwrap(), twelve.trim().parse().unwrap());
     assert!(twelve <= two, "descriptors grew from {two} to {twelve}");
+}
+
+/// On a terminal, where the TUI's mode is read at start-up, a writer that a
+/// `"console": 1` stops says its shape once in full, in the warning its
+/// error refers back to.
+#[cfg(unix)]
+#[test]
+fn a_writer_on_a_terminal_says_its_files_shape_once() {
+    let home = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(home.path().join(".aspect")).expect(".aspect");
+    std::fs::write(
+        home.path().join(".aspect/config.json"),
+        r#"{"settings": {"console": 1}}"#,
+    )
+    .expect("config.json");
+    let home_dir = home.path().to_str().expect("utf-8 home");
+    PTY_OPTS.with(|o| {
+        *o.borrow_mut() = PtyOpts {
+            args: ["set", "console.tui", "auto"].map(String::from).to_vec(),
+            ..PtyOpts::default()
+        }
+    });
+    let (mut child, chunks, _dir) = on_a_pty_with(
+        "settings",
+        None,
+        &[("TERM", "xterm-256color"), ("HOME", home_dir)],
+    );
+    PTY_OPTS.with(|o| *o.borrow_mut() = PtyOpts::default());
+    let status = wait_bounded(&mut child, 60, &chunks);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    assert_eq!(status.code(), Some(1), "{text:?}");
+    let said = r#""settings"."console" is 1, not an object"#;
+    assert_eq!(text.matches(said).count(), 1, "said once in full: {text:?}");
+    assert!(
+        text.contains(r#"nothing written: ~/.aspect/config.json "settings"."console" is not an object, as warned above"#),
+        "{text:?}"
+    );
 }

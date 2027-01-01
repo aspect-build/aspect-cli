@@ -379,6 +379,7 @@ impl BuildEventStream {
             // Reused for the rare event redaction or the cap changes.
             let mut reencode_buf: Vec<u8> = Vec::with_capacity(1024);
             let mut reader = Reader::new(file);
+            let mut attempt = 1;
 
             for frame in &mut reader {
                 let frame = match frame {
@@ -391,9 +392,11 @@ impl BuildEventStream {
                 };
                 if frame.starts_retried_attempt() {
                     mirrors.restart();
+                    attempt += 1;
                 }
 
                 let payload = frame.payload_bytes();
+                let ends_build = frame.ends_build();
                 let mut event = frame.event;
                 let redacted = redact_event(&mut event);
                 let mut changed = redacted;
@@ -417,7 +420,12 @@ impl BuildEventStream {
                 } else {
                     (payload.clone(), &frame.raw[..])
                 };
-                let envelope = Arc::new(BuildEventEnvelope { event, encoded });
+                let envelope = Arc::new(BuildEventEnvelope {
+                    event,
+                    encoded,
+                    attempt,
+                    ends_build,
+                });
                 mirrors.write(frame_bytes, &envelope, redacted.then_some(&payload));
                 broadcaster.send(envelope);
             }
@@ -723,6 +731,16 @@ mod tests {
         fn recv(&self, n: usize) -> Vec<BuildEvent> {
             (0..n)
                 .map(|_| self.sub.recv().expect("an event").event.clone())
+                .collect()
+        }
+
+        /// The next `n` events' attempt and whether each ends the build.
+        fn recv_marks(&self, n: usize) -> Vec<(u32, bool)> {
+            (0..n)
+                .map(|_| {
+                    let envelope = self.sub.recv().expect("an event");
+                    (envelope.attempt, envelope.ends_build)
+                })
                 .collect()
         }
 
@@ -1223,6 +1241,23 @@ mod tests {
         nothing_left_of(&path, 2);
         events.extend(rest);
         events
+    }
+
+    /// Subscribers see which attempt each event belongs to, and only the last
+    /// attempt's `last_message` ends the build, even with bazel setting it on
+    /// the retried attempt's marker.
+    #[test]
+    fn subscribers_see_each_attempt_and_the_end_of_the_build() {
+        let client = sleeper();
+        let rig = Rig::new(client.id(), client.id());
+        rig.attempt(&attempt1(true));
+        let mut marks = rig.recv_marks(2);
+        rig.attempt(&attempt2());
+        marks.extend(rig.recv_marks(2));
+        let (joined, _, _) = rig.finish();
+        stop(client);
+        assert_eq!(joined, Ok(()));
+        assert_eq!(marks, [(1, false), (1, false), (2, false), (2, true)]);
     }
 
     #[test]

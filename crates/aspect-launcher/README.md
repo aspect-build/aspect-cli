@@ -77,7 +77,7 @@ This is a niche use case. In general, if `version.axl` exists, pin a version.
 ### version() reference
 
 ```
-version(<version_string>?, sources = [...]?)
+version(<version_string>?, sources = [...]?, debug = <bool>?)
 ```
 
 **Arguments:**
@@ -85,7 +85,8 @@ version(<version_string>?, sources = [...]?)
 | Argument | Required | Description |
 |----------|----------|-------------|
 | *(positional)* | No | Version string (e.g. `"2026.38.30"`). If omitted, the GitHub releases API is queried to find the latest available release. |
-| `sources` | No | List of source specifiers, tried in order. If omitted, defaults to `[github(org = "aspect-build", repo = "aspect-cli")]`. |
+| `sources` | No | List of source specifiers, tried in order. If omitted, defaults to `[github(org = "aspect-build", repo = "aspect-cli")]` followed by an `http()` source for Aspect's CDN mirror of the same release assets. |
+| `debug` | No | `True` fetches the `aspect-cli-debug-<target>` release variant instead of the primary binary: from the default sources, from a `github()` source that does not name its own `artifact`, and from an `http()` source whose `url` contains `{artifact}` (see [Debugging](#debugging)). Default `False`. |
 
 ### Source types
 
@@ -106,12 +107,14 @@ github(
 http(
     url = "https://example.com/aspect-cli-{version}-{target}",  # required
     headers = {                                                 # optional
-        "Authorization": "Bearer <token>",
+        "Authorization": "Bearer {env.ASPECT_CLI_TOKEN}",
     },
 )
 ```
 
-`headers` is forwarded on the download request — useful for authenticated mirrors or private CDNs.
+`headers` is optional and sent on the download request. A header value may reference an environment variable as `{env.NAME}`, which the launcher expands when it tries the source; `{env.NAME}` is expanded only in header values, never in `url`, and other braces in a value are kept as written. If the variable is unset or empty, that source fails with an error naming the variable and the header, and the launcher moves on to the next source, as it does when a download fails. A CLI already in the launcher cache is used without a request, so the variable is needed only for the download. Headers go only to the origin (scheme, host and port) of `url`: a redirect to another origin, such as a signed storage URL, is followed without them, and a source with headers refuses a redirect from https to http. The launcher never prints header values.
+
+Don't commit a token to `version.axl` as a literal header value: reference an environment variable with `{env.NAME}` and set it in CI or your shell.
 
 #### local()
 
@@ -129,6 +132,7 @@ The `tag`, `artifact`, and `url` fields support these placeholders:
 | `{os}` | Operating system | `darwin`, `linux` |
 | `{arch}` | CPU architecture (Bazel naming) | `aarch64`, `x86_64` |
 | `{target}` | LLVM target triple | `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` |
+| `{artifact}` | Release asset name; `url` only. Carries the `-debug-` infix when `debug` is on | `aspect-cli-aarch64-apple-darwin`, `aspect-cli-debug-aarch64-apple-darwin` |
 
 ## Download flow
 

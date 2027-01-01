@@ -1,0 +1,24 @@
+--- Title
+
+--- Details: default
+### Bazel exited with code 33 before finishing
+
+```text
+FATAL: bazel ran out of memory and crashed. Printing stack trace:
+Server terminated abruptly (error code: 14, error message: 'Socket closed', log file: '${OUTPUT_BASE}/server/jvm.out')
+```
+
+--- Details: full
+### 🎯 Bazel targets (0)
+
+<details open>
+<summary>💥 Bazel exited with code 33 before finishing</summary>
+
+```text
+FATAL: bazel ran out of memory and crashed. Printing stack trace:
+Server terminated abruptly (error code: 14, error message: 'Socket closed', log file: '${OUTPUT_BASE}/server/jvm.out')
+```
+
+</details>
+
+--- PR comment snippets

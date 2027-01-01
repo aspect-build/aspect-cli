@@ -10,7 +10,7 @@ per task.
         has_work = len(doomed) > 0,
         dry_run = ctx.args.dry_run,
         force = ctx.args.force,
-        is_tty = ctx.std.io.stdin.is_tty,
+        can_ask = confirm.can_prompt(ctx),
     )
     if verdict == confirm.NEEDS_FORCE:
         return TaskConclusion(exit_code = 1, message = confirm.needs_force_message("delete 4 caches"))
@@ -23,13 +23,17 @@ two rules it encodes:
 
   - **`--dry-run` wins over `--force`.** Asking to look and to leap at once is a
     mistake, and the safe reading of it is to look.
-  - **Off a terminal, `--force` is required rather than inferred.** There is
+  - **When it cannot ask, `--force` is required rather than inferred.** There is
     nobody to ask and no safe assumption, so a destructive task running from CI
-    or cron has to say out loud that it destroys.
+    or cron has to say out loud that it destroys. Whether it can ask is
+    [`can_prompt`]'s rule, shared with every other prompt.
 
 The `--force` and `--dry-run` flags stay with each task: their help text has to
-name what is being destroyed, which only the task knows.
+name what is being destroyed, which only the task knows. A task whose consent
+flag is `--yes` passes it as `force` and names it to `needs_force_message`.
 """
+
+load("./prompt.axl", "can_prompt")
 
 # A `read` large enough for any answer worth honouring. Bounded rather than read
 # to EOF: a terminal hands back the line as soon as Enter is pressed, and
@@ -47,13 +51,14 @@ GO = "go"
 ASK = "ask"
 NEEDS_FORCE = "needs-force"
 
-def decide(has_work: bool, dry_run: bool, force: bool, is_tty: bool) -> str:
-    """Whether the destructive step may proceed. See the module docstring."""
+def decide(has_work: bool, dry_run: bool, force: bool, can_ask: bool) -> str:
+    """Whether the destructive step may proceed, `can_ask` being
+    [`can_prompt`]'s answer. See the module docstring."""
     if not has_work or dry_run:
         return SKIP
     if force:
         return GO
-    return ASK if is_tty else NEEDS_FORCE
+    return ASK if can_ask else NEEDS_FORCE
 
 def answered_yes(answer) -> bool:
     """True when the first non-blank byte of `answer` is `y` or `Y`.
@@ -70,7 +75,7 @@ def answered_yes(answer) -> bool:
 def ask(ctx: TaskContext, question: str) -> bool:
     """Put `question` to the terminal and read the answer, defaulting to no.
 
-    The prompt goes to the console rather than stdout, which may be carrying a
+    The prompt goes to stderr rather than stdout, which may be carrying a
     machine-readable document. Call only when `decide` returned `ASK`: nothing
     here checks for a terminal, and off one the read returns empty, which reads
     as no.
@@ -78,11 +83,12 @@ def ask(ctx: TaskContext, question: str) -> bool:
     ctx.std.io.stderr.write("  " + question + " [y/N] ")
     return answered_yes(ctx.std.io.stdin.read(_ANSWER_MAX))
 
-def needs_force_message(action: str) -> str:
+def needs_force_message(action: str, flag: str = "--force", dry_run: bool = True) -> str:
     """The refusal for `NEEDS_FORCE`. `action` names what was declined, as a
-    verb phrase — "delete 4 output base(s)"."""
-    return ("refusing to %s with no terminal to confirm at. " +
-            "Pass --force to proceed, or --dry-run to look without changing anything.") % action
+    verb phrase ("delete 4 output base(s)"); `flag` is the task's consent flag,
+    and `dry_run` whether it has a `--dry-run` to offer."""
+    look = ", or --dry-run to look without changing anything" if dry_run else ""
+    return "refusing to %s with no terminal to confirm at (stdin and stderr must both be terminals). Pass %s to proceed%s." % (action, flag, look)
 
 confirm = namespace(
     ASK = ASK,
@@ -91,6 +97,7 @@ confirm = namespace(
     SKIP = SKIP,
     answered_yes = answered_yes,
     ask = ask,
+    can_prompt = can_prompt,
     decide = decide,
     needs_force_message = needs_force_message,
 )

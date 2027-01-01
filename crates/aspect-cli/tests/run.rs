@@ -209,6 +209,286 @@ fn run_runs_the_built_target_as_bazel_run_does() {
     );
 }
 
+/// The build goes through the console processor, as `aspect build`'s does:
+/// it carries the console's capture flags, so Bazel's console takes the
+/// console's stages and the theme's colours.
+#[test]
+fn run_builds_through_the_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let argv = std::fs::read_to_string(ws.state().join("argv.log")).unwrap_or_default();
+    let build = argv
+        .lines()
+        .find(|l| l.split_whitespace().any(|a| a == "build"))
+        .unwrap_or_else(|| panic!("no build in {argv}"));
+    for flag in ["--isatty=0", "--curses=yes", "--show_progress"] {
+        assert!(
+            build.split_whitespace().any(|a| a == flag),
+            "{flag} in {build}"
+        );
+    }
+}
+
+/// `ws`'s config with [`common::CONSOLE_HOOKS`] added.
+fn with_console_hooks(ws: &Workspace) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!("{config}{}", common::CONSOLE_HOOKS),
+    );
+}
+
+/// The console's hooks run for the build as for `aspect build`'s
+/// ([`common::assert_console_hooks_ran`]).
+#[test]
+fn run_runs_the_console_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_console_hooks(&ws);
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    common::assert_console_hooks_ran(&stderr);
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// The same for the builds of `run --watch`.
+#[test]
+fn run_watch_runs_the_console_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_console_hooks(&ws);
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    let (_, stderr, _) = session.interrupt();
+    common::assert_console_hooks_ran(&stderr);
+}
+
+/// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
+/// waits for it, printing whether the run failed.
+const RUN_ONE_TASK: &str = r#"def _impl(ctx):
+    r = ctx.bazel.run("//:t", rc = ctx.bazel.new_rc(flags = ["--scenario=runnable"]))
+    err, _ = catch(r.wait, types = [bazel.run.BuildError, bazel.run.NotBuilt, bazel.run.NotRunnable])
+    print("RUN-FAILED", err != None)
+    return 0
+
+run_one = task(implementation = _impl, summary = "Run //:t once.")
+"#;
+
+/// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
+/// ends its console with `run.status()`, then waits for its program through
+/// `run.child`.
+const RUN_STATUS_TASK: &str = r#"def _impl(ctx):
+    r = ctx.bazel.run("//:t", rc = ctx.bazel.new_rc(flags = ["--scenario=runnable"]))
+    print("BUILD-SUCCESS", r.status().success)
+    r.child.block().wait()
+    print("PROGRAM-DONE")
+    return 0
+
+run_status = task(implementation = _impl, summary = "Run //:t once, through its child.")
+"#;
+
+/// `ws`'s config with `hooks`, lines of `config`'s body, added, and the
+/// `run-one` and `run-status` tasks.
+fn with_hooks(ws: &Workspace, hooks: &str) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(".aspect/config.axl", &format!("{config}{hooks}"));
+    ws.write(".aspect/run_one.axl", RUN_ONE_TASK);
+    ws.write(".aspect/run_status.axl", RUN_STATUS_TASK);
+}
+
+/// `run.status()` ends the console of a `ctx.bazel.run` whose program a
+/// task drives through `run.child`: the `output_end` hooks run.
+#[test]
+fn a_ctx_bazel_run_status_ends_its_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: print(\"END-HOOK-RAN\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-status"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    let built = stderr.find("BUILD-SUCCESS True").expect(&stderr);
+    assert!(end < built, "{stderr}");
+    assert!(stderr.contains("PROGRAM-DONE"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// The lines of the failure summary a build ends with, the last of which
+/// names Bazel's raw log: from its `── Other errors from Bazel ──` rule, or
+/// the raw log's line alone where there is none.
+fn summary_lines(stderr: &str) -> Vec<&str> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let last = lines
+        .iter()
+        .rposition(|l| l.contains("Bazel's raw log:"))
+        .unwrap_or_else(|| panic!("no raw log line: {stderr}"));
+    let first = lines[..last]
+        .iter()
+        .rposition(|l| l.starts_with("── "))
+        .unwrap_or(last);
+    lines[first..=last].to_vec()
+}
+
+/// A task's own `ctx.bazel.run` hands its build's events to no
+/// `BazelTrait.build_event` hook, so its failure summary's last line names
+/// Bazel's raw log alone: no counts, which only those events give.
+#[test]
+fn a_tasks_own_build_ends_on_its_raw_log_without_counts() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(&ws, "");
+    let (status, stderr, _ws) = ws.start(&["run-status"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let summary = summary_lines(&stderr);
+    assert!(
+        summary[summary.len() - 1].starts_with("Bazel's raw log: "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(" built, "), "{stderr}");
+}
+
+/// The same build failing: Bazel's errors under `── Other errors from Bazel
+/// ──` name paths relative to the workspace the CLI found, as no event names
+/// it.
+#[test]
+fn a_tasks_own_failed_build_lists_its_errors_relative_to_the_workspace() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let root = canonical(ws.root());
+    std::fs::remove_file(ws.root().join("t.basil.json")).expect("removing t.basil.json");
+    with_hooks(&ws, "");
+    let (status, stderr, _ws) = ws.start(&["run-one"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let summary = summary_lines(&stderr);
+    assert_eq!(summary[0], "── Other errors from Bazel ──", "{stderr}");
+    assert!(
+        summary[1].starts_with("ERROR: no such target '//:t': t.basil.json: "),
+        "{stderr}"
+    );
+    let absolute = format!("{}/", root.display());
+    assert!(!summary.iter().any(|l| l.contains(&absolute)), "{stderr}");
+    assert!(
+        summary[summary.len() - 1].starts_with("Bazel's raw log: "),
+        "{stderr}"
+    );
+}
+
+/// `run.status()` raises a console hook's error.
+#[test]
+fn a_ctx_bazel_run_status_raises_its_hook_error() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, _ws) = ws.start(&["run-status"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert!(!stderr.contains("BUILD-SUCCESS True"), "{stderr}");
+}
+
+/// `ctx.bazel.run` of a target that does not build ends its console all the
+/// same: `run.wait()` raises the build's failure after the `output_end`
+/// hooks ran and the console's end was shown.
+#[test]
+fn a_failed_ctx_bazel_run_ends_its_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    std::fs::remove_file(ws.root().join("t.sh")).expect("removing t.sh");
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: print(\"END-HOOK-RAN\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    let footer = stderr.find("Bazel's raw log:").expect(&stderr);
+    let failed = stderr.find("RUN-FAILED True").expect(&stderr);
+    assert!(footer < failed && end < failed, "{stderr}");
+    assert!(ws.runs().is_empty());
+}
+
+/// A console hook's error on a `ctx.bazel.run` whose target does not build
+/// fails the task, ahead of the build's own failure, which the task catches.
+#[test]
+fn a_failed_ctx_bazel_run_raises_its_hook_error() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    std::fs::remove_file(ws.root().join("t.sh")).expect("removing t.sh");
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert!(
+        !stderr.contains("RUN-FAILED"),
+        "the build's failure came first:\n{stderr}"
+    );
+    assert!(ws.runs().is_empty());
+}
+
+/// A program that waits for `$RUN_LOG.release` (at most 20s), then says
+/// so on stderr and records its run.
+const WAITING_TARGET: &str = r#"#!/bin/sh
+i=0
+while [ ! -e "$RUN_LOG.release" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
+echo PROGRAM-EXITING >&2
+echo "version=1" >> "$RUN_LOG"
+"#;
+
+/// `run.wait()` ends the build's console before it waits for the program,
+/// so a feature drawing its own screen gets frames while a long-running
+/// program runs, not only once it exits.
+#[test]
+fn a_ctx_bazel_run_ends_its_console_before_its_program_exits() {
+    let ws = Workspace::new(WAITING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_display = \"none\"\n    t.output_frame.append(lambda ctx, build: print(\"FRAME-HOOK-RAN\"))\n",
+    );
+    let release = ws.state().join("runs.log.release");
+    let mut session = ws.start(&["run-one"]);
+    session
+        .cli
+        .wait_until("a frame", |stderr| stderr.contains("FRAME-HOOK-RAN"));
+    std::fs::write(&release, "").expect("releasing the program");
+    let (status, stderr, ws) = session.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let frame = stderr.find("FRAME-HOOK-RAN").expect(&stderr);
+    let exiting = stderr.find("PROGRAM-EXITING").expect(&stderr);
+    assert!(
+        frame < exiting,
+        "no frame before the program exited:\n{stderr}"
+    );
+    assert!(stderr.contains("RUN-FAILED False"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// A program that lets go of the CLI's streams, takes 3s, then records its
+/// run.
+const SLOW_TARGET: &str = r#"#!/bin/sh
+exec >/dev/null 2>&1
+sleep 3
+echo "version=1" >> "$RUN_LOG"
+"#;
+
+/// A console hook's error raised by `run.wait()` waits for the program
+/// first, so none is left running past the task.
+#[test]
+fn a_ctx_bazel_run_hook_error_waits_for_its_program() {
+    let ws = Workspace::new(SLOW_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert_eq!(
+        ws.runs().len(),
+        1,
+        "the program outlived the task:\n{stderr}"
+    );
+}
+
 /// A target whose executable is a symlink to its source, as `sh_binary`
 /// makes it, runs as well.
 #[test]
@@ -218,7 +498,7 @@ fn run_runs_a_target_whose_executable_is_a_symlink() {
     let script = ws.root().join("t.sh");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("making t.sh executable");
-    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "symlink": true,"#);
+    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "action": "symlink","#);
     assert_ne!(rule, RULE, "the rule asks for a symlink");
     ws.write("t.basil.json", &rule);
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
@@ -270,6 +550,75 @@ fn run_watch_runs_the_rebuilt_target_after_an_edit_to_its_source() {
     assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
 
+/// The target runs again after a rebuild rewrites its executable with an
+/// action that is not a spawn, as `ctx.actions.write` and `expand_template`
+/// are, which the execution log does not list.
+#[test]
+fn run_watch_runs_the_target_again_after_a_rebuild_writes_its_executable() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "action": "write","#),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+    session
+        .ws
+        .write("t.sh", &RECORDING_TARGET.replace("version=1", "version=2"));
+    let runs = session.wait_for_runs(2);
+    assert_eq!(runs[1]["version"], "2", "runs the rewritten executable");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 2, "{stderr}");
+}
+
+/// A target that has exited runs again after an edit to Bazel's module
+/// lockfile, which can change the external repositories it runs, files
+/// the session never reads.
+#[test]
+fn run_watch_runs_the_target_again_after_an_edit_to_the_module_lockfile() {
+    let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+    session.ws.write("MODULE.bazel.lock", "{}");
+    session.wait_for_runs(2);
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 2, "{stderr}");
+}
+
+/// A session that starts without a module lockfile does not run its target
+/// again when the first build writes one, as Bazel does: the lockfile
+/// counts by its content from one build to the next, not by its events.
+#[test]
+fn run_watch_keeps_an_exited_target_stopped_when_its_build_writes_the_lockfile() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "module_lock": true,"#),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    // The lockfile's event rebuilds, while the target runs or once it has
+    // exited.
+    session.cli.wait_until("the rebuild's verdict", |stderr| {
+        stderr.contains("progress=//:t unchanged")
+    });
+    assert_eq!(session.ws.builds(), 2, "{}", session.cli.stderr);
+    assert_eq!(session.ws.runs().len(), 1, "{}", session.cli.stderr);
+    session
+        .ws
+        .write("MODULE.bazel.lock", "{\"lockFileVersion\": 25}\n");
+    session.wait_for_runs(2);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
 /// After an edit to a data file in its runfiles, the target runs again and
 /// reads the new content through its runfiles.
 #[test]
@@ -281,6 +630,37 @@ fn run_watch_runs_the_target_with_its_new_data_after_an_edit_to_it() {
     assert_eq!(runs[1]["data"], "data 2");
     let (status, stderr, _ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
+/// A `BazelTrait.rc_flags` hook's flag comes after `extra_flags` in the
+/// first build and in every rebuild.
+#[test]
+fn run_watch_puts_a_hook_flag_last_in_every_build() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!(
+            "{config}    t.extra_flags.append(\"--jobs=7\")\n    t.rc_flags.append(lambda ctx, rc, command: [\"--jobs=9\"])\n"
+        ),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.ws.write("data.txt", "data 2");
+    session.wait_for_runs(2);
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let log = std::fs::read_to_string(ws.state().join("argv.log")).unwrap_or_default();
+    let jobs: Vec<Option<&str>> = log
+        .lines()
+        .filter(|l| l.split_whitespace().any(|a| a == "build"))
+        .map(|l| {
+            l.split_whitespace()
+                .filter_map(|a| a.strip_prefix("--jobs="))
+                .next_back()
+        })
+        .collect();
+    assert_eq!(jobs, [Some("9"), Some("9")], "{log}");
 }
 
 /// A rebuild that fails runs nothing, and the build that fixes it runs the

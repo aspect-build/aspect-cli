@@ -455,9 +455,13 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
     `ignored_paths` and `ignored_patterns`, and with `local_repositories` on
     the local repositories (`_local_repository_watch`). `watch_directory` is
     `fs.watch`, `report(message)` warns, and `on_batch()` runs when the
-    workspace watch has a batch. Returns `struct(try_pop,
+    workspace watch has a batch. Returns `struct(try_pop, pending,
     update_repositories)`, where `update_repositories(output_base)` lists
-    the local repositories again."""
+    the local repositories again and `pending()` is the workspace watch's
+    own (`fs.Watch.pending`): it reads the watch before the
+    `ignored_patterns` filter and without the local repository watches, so
+    it can be True for a change `try_pop` drops and False while a local
+    repository change is settling."""
     w = watch_directory(root, ignore = ignored_paths)
     canonical_root = _canonical(fs, root)
 
@@ -494,17 +498,14 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
         if repositories != None:
             repositories.update(output_base)
 
-    return struct(try_pop = try_pop, update_repositories = update_repositories)
+    return struct(try_pop = try_pop, pending = w.pending, update_repositories = update_repositories)
 
 def _refuse_in_ci(ctx: TaskContext) -> None:
     """End the task with exit 1 in CI (`detect_ci`), where a watch session
-    would never end; `CI` set to `false` or `0` alone is not CI. A task
-    calls this first, before a status surface opens or setup runs, so
-    nothing is reported for a session that never starts; `new` calls it
-    too, for a task that does not."""
+    would never end. A task calls this first, before a status surface
+    opens or setup runs, so nothing is reported for a session that never
+    starts; `new` calls it too, for a task that does not."""
     ci = detect_ci(ctx.std.env)
-    if ci == "unknown" and ctx.std.env.var("CI").lower() in ("false", "0"):
-        return
     if ci:
         why = ("CI=" + ctx.std.env.var("CI")) if ci == "unknown" else ci + " detected"
         ctx.std.process.exit(1, "--watch runs until Ctrl-C and would never end in CI (%s); drop --watch" % why)
@@ -516,6 +517,11 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
       try_pop() → None | WatchChanges: non-blocking; the changes that
           settled since the last call.
+      pending() → bool: whether a workspace change is pending, settled or
+          not, as the workspace `fs.Watch` reports it: before the
+          `REPO.bazel` `ignore_directories` filter and without the local
+          repository watches, so True can be a change the session will
+          drop, and False can hold while a local repository change settles.
       root: the watched workspace root.
       ignored_paths: absolute path prefixes excluded from the workspace
           watch.
@@ -595,6 +601,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
     return struct(
         cancellation = cancellation or ctx.cancellation.root,
+        pending = session.pending,
         ignored_paths = ignored_paths,
         ignored_patterns = ignored_patterns,
         try_pop = session.try_pop,
@@ -602,6 +609,49 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     )
 
 _TICK_MS = 100
+
+def _latest_per_path(items: list) -> list:
+    """`items` with one entry per `path`.
+
+    The entry kept for a path is the last one given for it, placed where
+    the first one was."""
+    position = {}
+    latest = []
+    for item in items:
+        if item.path in position:
+            latest[position[item.path]] = item
+        else:
+            position[item.path] = len(latest)
+            latest.append(item)
+    return latest
+
+def _take_pending(ws: struct) -> WatchChanges | None:
+    """Every settled batch already queued, merged into one: their events and
+    external changes, one per path, in the order each path first changed
+    and as it last changed (`_latest_per_path`), so a path removed and then
+    created again reads created; and `rescan` when any batch had it. None
+    when no batch is ready. The kind kept is the last batch's, which can
+    differ from how one batch would have merged the same edits: a path
+    created in one batch and modified in the next reads modified."""
+    events = []
+    external_changes = []
+    rescan = False
+    ready = False
+    for _ in range(1000):
+        batch = ws.try_pop()
+        if batch == None:
+            break
+        ready = True
+        events.extend(batch.events)
+        external_changes.extend(batch.external_changes)
+        rescan = rescan or batch.rescan
+    if not ready:
+        return None
+    return WatchChanges(
+        events = _latest_per_path(events),
+        external_changes = _latest_per_path(external_changes),
+        rescan = rescan,
+    )
 
 def _run(run_cycle) -> None:
     """Run one cycle. Ctrl-C can land while the cycle starts Bazel, which
@@ -633,11 +683,8 @@ def _run_pending(ws: struct, run_cycle) -> bool:
     """Run one cycle (see `_run`) when a settled batch is ready, coalescing
     batches that were already queued before the cycle starts. Returns whether
     it ran."""
-    if ws.try_pop() == None:
+    if _take_pending(ws) == None:
         return False
-    for _ in range(1000):
-        if ws.try_pop() == None:
-            break
     _run(run_cycle)
     return True
 
@@ -681,5 +728,6 @@ watch = namespace(
     repository_listing = _repository_listing,
     run_pending = _run_pending,
     session = _session,
+    take_pending = _take_pending,
     watch_plan = _watch_plan,
 )

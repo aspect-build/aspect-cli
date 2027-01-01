@@ -6,7 +6,8 @@ Run with:
 Dry-run style — we don't actually invoke the GitHub Issues API. We
 construct contribution-entry dicts (the per-task shape the coordination
 state holds), pass them through `_prepare_for_render` + `_bucket_entries`
-+ `_render_body`, and print the resulting Markdown body for each scenario.
++ `_render_body`, and print the resulting Markdown body for each scenario,
+failing on a shortcode GitHub draws no logo for (`GITHUB_LOGO_SHORTCODES`).
 
 Coverage:
   - All-running, mixed running + failed, all-passed clean,
@@ -60,6 +61,7 @@ load(
 )
 load(
     "./test_fixtures.axl",
+    "GITHUB_LOGO_SHORTCODES",
     "make_build_failing_actions",
     "make_build_passed",
     "make_delivery_all_ok",
@@ -78,6 +80,7 @@ load(
     "make_test_failing_with_flaky",
     "make_test_passed_flaky_only",
     "make_test_running_flaky_only",
+    "stray_shortcodes",
 )
 load("../lib/bazel_results.axl", "compute_reproducer_command")
 load("../lib/delivery_results.axl", delivery_add_result = "add_result", delivery_init_data = "init_data")
@@ -883,9 +886,10 @@ def _check_state_serialize_round_trip():
     _eq("round-trip shown_repros", parsed["shown_repros"], state["shown_repros"])
     _eq("round-trip shown_fixes", parsed["shown_fixes"], state["shown_fixes"])
 
-def _snip(label, bucket = "test", text = "boom", truncated = False, kind = "", trunc_head = False, trunc_tail = False, duration_ms = 0, repros = None):
+def _snip(label, bucket = "test", text = "boom", truncated = False, kind = "", trunc_head = False, trunc_tail = False, duration_ms = 0, repros = None, verb = ""):
     # kind defaults to the bucket word ("build"/"test") used in the header line.
     return {
+        "verb": verb,
         "label": label,
         "bucket": bucket,
         "snippet": text,
@@ -983,6 +987,7 @@ def _check_select_snippets(ctx):
     prepared = prepare_for_render([failed_entry])
     snip_entry = _entry_with_snippets("test-task", [
         _snip("//pkg:broken", "build", "no member named 'foo'", kind = "genrule"),
+        _snip("//pkg:rf", "build", "Error in fail: refuses", kind = "r", verb = "failed analysis · `pkg/BUILD.bazel:2:2`"),
         _snip(
             "//pkg:fail_test",
             "test",
@@ -1012,6 +1017,11 @@ def _check_select_snippets(ctx):
     _eq(
         "select: build header is kind + label (no inline tasks)",
         "❌ genrule `//pkg:broken` failed to build:" in body,
+        True,
+    )
+    _eq(
+        "select: a target failure's header says what failed it",
+        "❌ r `//pkg:rf` failed analysis · `pkg/BUILD.bazel:2:2`:" in body,
         True,
     )
     _eq(
@@ -1066,7 +1076,7 @@ def _check_select_snippets(ctx):
     )
     _eq(
         "select: overflow note lists holding task with 'across'",
-        "_+ 1 more failure — not shown (across `test-task`)._" in over_body,
+        "_+ 1 more failure, not shown (across `test-task`)._" in over_body,
         True,
     )
 
@@ -1158,12 +1168,12 @@ def _check_format_overflow_note():
     _eq(
         "overflow note: singular noun",
         format_overflow_note({"total": 1, "tasks": ["t"]}, "failure", "failures"),
-        "_+ 1 more failure — not shown (across `t`)._",
+        "_+ 1 more failure, not shown (across `t`)._",
     )
     _eq(
         "overflow note: plural + multi-task 'across'",
         format_overflow_note({"total": 5, "tasks": ["a", "b"]}, "failure", "failures"),
-        "_+ 5 more failures — not shown (across `a`, `b`)._",
+        "_+ 5 more failures, not shown (across `a`, `b`)._",
     )
 
 def _check_parse_state_absent():
@@ -2289,6 +2299,28 @@ def _check_identical_command_merges_across_kinds(ctx):
     _eq("heading names both tasks", "(build-task · test-task)" in body, True)
     _eq("no doubled space from the empty kind", "####  (" in body, False)
 
+def _check_per_failure_commands_stay_out_of_the_rollup():
+    """The combined Reproduce and Fix rows take the whole-run commands only;
+    a `target`-set command renders under its failure's snippet instead."""
+    entries = [{
+        "kind": "build",
+        "name": "build-task",
+        "job": "ci",
+        "status": "failed",
+        "elapsed_ms": 1000,
+        "repro_commands": rehydrate_commands([
+            {"command": "aspect build -- //pkg:a //pkg:b", "slug": "build-repro-aspect"},
+            {"command": "aspect build -- //pkg:a", "slug": "build-repro-aspect", "target": "//pkg:a"},
+        ]),
+        "fix_commands": rehydrate_commands([
+            {"command": "aspect lint --fix -- //...", "slug": "lint-fix"},
+            {"command": "aspect lint --fix -- //pkg:a", "slug": "lint-fix", "target": "//pkg:a"},
+        ]),
+    }]
+    repro_rows, fix_rows = collect_repro_fix_rows(bucket_entries(prepare_for_render(entries)))
+    _eq("repro rows are whole-run", [r["command"] for r in repro_rows], ["aspect build -- //pkg:a //pkg:b"])
+    _eq("fix rows are whole-run", [r["command"] for r in fix_rows], ["aspect lint --fix -- //..."])
+
 def _check_body_has_no_start_date(ctx):
     """The built-in body carries no start-time line."""
     entries = [{
@@ -2428,6 +2460,7 @@ def _test_impl(ctx):
     _check_format_overflow_note()
     _check_no_fix_for_a_passing_task(ctx)
     _check_identical_command_merges_across_kinds(ctx)
+    _check_per_failure_commands_stay_out_of_the_rollup()
     _check_body_has_no_start_date(ctx)
     _check_footer(ctx)
 
@@ -3142,6 +3175,9 @@ def _test_impl(ctx):
             DEFAULT_STATUS_BADGES,
             sections,
         )
+        stray = stray_shortcodes(body, GITHUB_LOGO_SHORTCODES)
+        if stray:
+            fail("%s: shortcodes other than %s: %s" % (label, GITHUB_LOGO_SHORTCODES, stray))
 
         print(sep)
         print("SCENARIO: " + label)

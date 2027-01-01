@@ -21,6 +21,16 @@ use_task("gc.axl", "gc")
 use_task("history.axl", "history_list", "history_info", "history_open")
 use_task("private/task/tui.axl", "tui")
 use_task(
+    "settings.axl",
+    "settings_set",
+    "settings_unset",
+    "settings_add",
+    "settings_remove",
+    "settings_get",
+    "settings_show",
+    "settings_path",
+)
+use_task(
     "worktree.axl",
     "add",
     "worktree_release",
@@ -43,6 +53,7 @@ use_task(
     "ci",
     "github",
     "history",
+    "settings",
     "setup",
     "worktree",
 )

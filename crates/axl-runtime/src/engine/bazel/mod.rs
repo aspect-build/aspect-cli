@@ -68,7 +68,9 @@ use wrappers::ExecLogSink;
 /// they are among the call's own options; none where the console appended
 /// its flags itself or there is none.
 /// A processor with an `intercept` stage needs `BazelTrait.output_intercept`
-/// hooks to answer its lines.
+/// hooks to answer its lines; without them the call is refused as a
+/// `TaskExit`, reported without a traceback, whether the stage came from the
+/// trait or from the call's own `output`.
 fn console_for<'v>(
     output: Option<bazel::console::Config>,
     stderr_free: bool,
@@ -130,10 +132,11 @@ fn console_for<'v>(
         && config.intercepts()
         && from_trait.as_ref().is_none_or(|t| t.intercept.is_empty())
     {
-        anyhow::bail!(
+        return Err(crate::eval::TaskExit::error(
             "an `intercept` stage holds lines for the `BazelTrait.output_intercept` hooks to \
-             answer, and this task has none: add a hook, or leave the stage out"
-        );
+             answer, and this task has none: add a hook, or leave the stage out",
+        )
+        .into());
     }
     Ok((config, carried))
 }
@@ -155,12 +158,12 @@ fn resolve_stdio(
     if capturing && (stderr.is_some() || !stdio.is_none()) {
         anyhow::bail!(
             "output captures the child's stderr itself, so it cannot be combined with \
-             stderr or stdio — pass stdout for the other stream"
+             stderr or stdio; pass stdout for the other stream"
         );
     }
     if let NoneOr::Other(s) = stdio {
         if stdout.is_some() || stderr.is_some() {
-            anyhow::bail!("stdio cannot be combined with stdout/stderr — pass one or the other");
+            anyhow::bail!("stdio cannot be combined with stdout/stderr; pass one or the other");
         }
         return Ok((
             build::writable_to_stdio(&s.stdout)?,
@@ -646,7 +649,9 @@ fn cancellation_token(
 
 /// `flags` with each given the origin its label in `origins` names (see
 /// `parse_rc`), checked as a call's are ([`check_flag_origins`]); all left
-/// unspecified when `origins` is empty.
+/// unspecified when `origins` is empty. Refuses a flag with a malformed
+/// version condition or an unknown section, naming its origin
+/// ([`bazel::rc::Bazelrc::check_caller_flags`]).
 fn with_origins(
     mut flags: Vec<bazel::rc::RcOption>,
     origins: &[String],
@@ -655,6 +660,7 @@ fn with_origins(
     for (flag, label) in flags.iter_mut().zip(origins) {
         flag.origin = bazel::rc::Origin::from_label(label).map_err(|e| anyhow::anyhow!(e))?;
     }
+    bazel::rc::Bazelrc::check_caller_flags(&flags)?;
     Ok(flags)
 }
 
@@ -1559,7 +1565,8 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   will keep crashing every bazel command on the same output
     ///   base — the caller should mark it unhealthy.
     ///
-    /// Reads `--output_base=` from `ctx.bazel.startup_flags`. When
+    /// Reads the last `--output_base` (`=<path>` or a separate value) from
+    /// the active rc's startup flags, as Bazel takes it. When
     /// `--output_base` is not present (e.g. local dev), returns `"clean"`
     /// — there's no way to know which output_base to inspect, and the
     /// failure mode is a Workflows-runner-only concern in practice.
@@ -1606,7 +1613,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// * `flags` - Command flags to inject as synthetic rc entries: a `str`, a
     ///   `(flag, version_condition)` tuple, or `(flag, version_condition, command)`
     ///   naming the section (`"build"` for an option only build-like commands
-    ///   accept; default `always`, which every command reads).
+    ///   accept; default `always`, which every command reads; `startup` for a
+    ///   startup option). A condition that is not a semver constraint, or a
+    ///   section that is not a Bazel command, `always`, `common` or `startup`,
+    ///   fails, naming the flag's origin.
     /// * `skip_config_if_missing` - `--config` names the expansion drops where
     ///   the command reads no section defining them, wherever requested.
     ///   `check_configs` ignores it.
@@ -1804,7 +1814,11 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
     ///   costs replay coverage on a later reconnect but never fails the
     ///   upload. Unset uses `ASPECT_CLI_BES_RETRY_MAX_BUFFER_BYTES` if set,
     ///   otherwise 256 MiB.
-    /// * `timeout` - Overall upload deadline (default `"0s"` = no deadline).
+    /// * `timeout` - How long the upload may go on after the build ends, like
+    ///   Bazel's `--bes_timeout`: past it, the events not yet acknowledged
+    ///   are given up on with a warning, and `wait()` returns. Default
+    ///   `"60s"`; `"0s"` sets no deadline, so the upload goes on while the
+    ///   backend keeps acking.
     /// * `max_event_bytes` - The largest message the backend accepts, at least
     ///   64 KiB; unset, 4 MiB, gRPC's default. The build's events are held,
     ///   once for the whole stream, to the smallest of the gRPC sinks it
@@ -1821,7 +1835,7 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = 4)] max_retries: i32,
         #[starlark(require = named, default = "1s")] retry_min_delay: &str,
         #[starlark(require = named, default = NoneOr::None)] retry_max_buffer_bytes: NoneOr<i64>,
-        #[starlark(require = named, default = "0s")] timeout: &str,
+        #[starlark(require = named, default = "60s")] timeout: &str,
         #[starlark(require = named, default = NoneOr::None)] max_event_bytes: NoneOr<i64>,
     ) -> anyhow::Result<build::BuildEventSink> {
         let max_event_bytes = max_event_bytes_arg(max_event_bytes)?;
@@ -2102,7 +2116,7 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// regular file that the CLI tails, a slow consumer never slows Bazel down — it
     /// only lengthens the wait at the end of the build.
     ///
-    /// Iterating blocks, but stays a safe point: a cancelled run ends the iteration
+    /// Iterating blocks, but stays a safe point: a forced body ends the iteration
     /// rather than parking in it, so the task's body still reaches its next blocking
     /// call and the signal deadline is still effective.
     ///
@@ -2208,7 +2222,7 @@ fn register_workspace_events(globals: &mut GlobalsBuilder) {
     /// forgets cannot hang. Bazel writes the log to a regular file the CLI
     /// tails, so a slow consumer never slows Bazel down.
     ///
-    /// Iterating blocks, but stays a safe point: a cancelled run ends the
+    /// Iterating blocks, but stays a safe point: a forced body ends the
     /// iteration rather than parking in it.
     ///
     /// ```python

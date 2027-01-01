@@ -28,3 +28,9 @@ exit 1
 ✗ //vis:mt  vis/BUILD.bazel:2:8
   │ missing input file '//vis:nothere'
 ○ //vis:mp  blocked by //nosuchpkg:x
+--- Report
+target_failures: {"cause":"analysis","label":"//vis:vis","patterns":[],"location":"vis/BUILD.bazel:1:8","message":"in genrule rule //vis:vis: Visibility error:\ntarget '//priv:priv' is not visible from\ntarget '//vis:vis'\nRecommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility","root_causes":["//vis:vis"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//nosuchpkg:x","patterns":[],"location":"vis/BUILD.bazel:3:8","message":"no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nosuchpkg","root_causes":[],"failure_code":""}
+target_failures: {"cause":"missing_input","label":"//vis:mt","patterns":[],"location":"vis/BUILD.bazel:2:8","message":"missing input file '//vis:nothere'","root_causes":["//vis:nothere"],"failure_code":"SOURCE_INPUT_MISSING"}
+blocked_targets: {"label":"//vis:mp","blocked_by":["//nosuchpkg:x"]}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"SOURCE_INPUT_MISSING","message":"missing input file '//vis:nothere'","last_lines":[]}

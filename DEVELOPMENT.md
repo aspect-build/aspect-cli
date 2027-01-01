@@ -74,29 +74,32 @@ cargo add --workspace-root YOUR_CRATE
 
 ## Releasing
 
-The simplest is to click the green button on
+Run the "Tag a Release" workflow from `main`:
 https://github.com/aspect-build/aspect-cli/actions/workflows/tag.yaml
 
-To manually override the release tag for a particular commit run,
-choose a version and do something like:
+It is the only way to publish a release: pushing a `v<version>` tag by hand
+publishes nothing. Releases are signed with a key in the `release`
+environment, which admits only `main`, and a tag can name any commit.
 
-```
-git tag v2026.38.30
-git push origin v2026.38.30
-```
+The tag is pushed before the release is built. If the run fails, "Re-run failed
+jobs" reuses the tag for a week, while the build's artifacts are kept. After
+that, or if the binaries report a version that does not match the tag (without
+its `v`; a new weekly tag landed on the same commit), delete the tag and run the
+workflow again.
 
 ### Pre-releases
 
 Every push to `main` (and a manual run of the "Pre-release Build" workflow for a
-branch) replaces the rolling `prerelease/<branch>` release. For a build that
+branch) replaces the rolling `prerelease/<branch>` release. Its binaries report
+the version with `-pre`, as every pre-release's do. For a build that
 stays put for longer testing, run the same "Tag a Release" workflow with
 **Cut a pre-release** checked. It tags `v<version>-pre` (for example
 `v2026.38.30-pre`) and publishes a GitHub pre-release, which is never marked
 latest, so `install.aspect.build`, Homebrew, and unpinned launchers ignore it.
+Its binaries report, and are signed under, the version with `-pre` (the first
+line of `aspect version` is `2026.38.30-pre`).
 Testers opt in by pinning it in `.aspect/version.axl`:
 
 ```python
 version("2026.38.30-pre")
 ```
-
-Pushing a `v<version>-pre` tag by hand publishes a pre-release the same way.

@@ -64,14 +64,14 @@ Precedence is NOT the order of the resolved list. `parse_rc` hands the whole
 list to `bazelrc::options_for`, which emits the rc files first and then the
 caller's flags, each grouped into the sections the running command reads, in
 Bazel's section order. Bazel then takes the last value of a repeated option, so
-the effective order — lowest precedence first — is:
+the effective order, lowest precedence first, is:
 
     rank  bazel build        bazel test         bazel query        bazel info
     ----  -----------------  -----------------  -----------------  -----------------
       1   rc `always`        rc `always`        rc `always`        rc `always`
       2   rc `common`        rc `common`        rc `common`        rc `common`
-      3   rc `build`         rc `build`         —                  rc `build`
-      4   —                  rc `test`          rc `query`         rc `info`
+      3   rc `build`         rc `build`         -                  rc `build`
+      4   -                  rc `test`          rc `query`         rc `info`
       5   base_flags         base_flags         base_flags         base_flags
       6   task `base_flags=` task `base_flags=` task `base_flags=` task `base_flags=`
       7   --bazel-flag       --bazel-flag       --bazel-flag       --bazel-flag
@@ -79,19 +79,28 @@ the effective order — lowest precedence first — is:
       9   unscoped injected: a `--config=NAME` reference from the `build` group,
           expanded here (`common:NAME` + the running command's own `NAME`
           sections), and the `_UNSCOPED_INJECTED` repository flags
-     10   extra_flags        extra_flags        —                  extra_flags
-     11   extra_build_flags  extra_build_flags  —                  extra_build_flags
-     12   task_flags         task_flags         —                  task_flags
-     13   —                  extra_test_flags   extra_query_flags  extra_info_flags
+     10   extra_flags        extra_flags        -                  extra_flags
+     11   extra_build_flags  extra_build_flags  -                  extra_build_flags
+     12   task_flags         task_flags         -                  task_flags
+     13   -                  extra_test_flags   extra_query_flags  extra_info_flags
+     14   rc_flags hooks     rc_flags hooks     not fired          not fired
 
-Ranks 1-4 are the rc files, 5-13 the caller's flags; `—` means that command
+Ranks 1-4 are the rc files, 5-14 the caller's flags; `-` means that command
 does not read the section the entry lands in, so the entry never reaches it. A
 `--config=NAME` in one of the three per-command fields is scoped with the rest
 of its group, so it expands at rank 13 instead of rank 9.
 
+Rank 14 is what the `BazelTrait.rc_flags` hooks return once the rc is
+resolved. Every task that fires them (`build`, `test`, `run`, `lint`,
+`format`, `gazelle`, `ci warming`, `cache diff` and all three of delivery's
+phases) passes them to its Bazel call as per-call flags
+(`flags_and_origins` in `bazel/rc.axl`), after the whole rc expansion, so a
+hook's flag wins over every field above it. No built-in task fires the hooks
+for a query or an info call.
+
 Two keys, in order: how specific the rc section is, then position in the
 resolved list. So the per-command field always wins over the `build`-section
-ones on its own command, and every caller flag — scoped or not — wins over the
+ones on its own command, and every caller flag, scoped or not, wins over the
 rc files. Inside the unscoped (`always`) block the user's `--bazel-flag`
 overrides `trait.base_flags`, by design. An injected flag wins over a typed one
 either way: a section-scoped entry lands in a more specific section, and a
@@ -199,7 +208,7 @@ def _passthrough_args(post_note: str = "") -> dict:
             position = "pre_command",
             value_flags_from = _STARTUP_VALUE_FLAGS_ARG,
             known_flags_from = _STARTUP_NO_VALUE_FLAGS_ARG,
-            description = "Typed before the task name, an unrecognized flag becomes a Bazel startup option — the same slot Bazel takes them in: `aspect --output_base=/tmp/o build //...`. Bazel's own spellings all work in both slots (`--output_base /tmp/o`, `-c opt`, `--jobs 8`, `--jobs=8`).",
+            description = "Typed before the task name, an unrecognized flag becomes a Bazel startup option, the same slot Bazel takes them in: `aspect --output_base=/tmp/o build //...`. Bazel's own spellings all work in both slots (`--output_base /tmp/o`, `-c opt`, `--jobs 8`, `--jobs=8`).",
         ),
     }
 
@@ -211,11 +220,11 @@ def _flag_args(build_phrase: str) -> dict:
     return {
         "bazel_flags": args.string_list(
             long = "bazel-flag",
-            description = "Additional Bazel flags forwarded to %s. Rarely needed — type the Bazel flag directly (`--config=ci`) and it is forwarded as-is. This wrapper is the way out when a Bazel flag collides with one of this task's own flags, and it stays supported for that. Repeat to pass multiple." % build_phrase,
+            description = "Additional Bazel flags forwarded to %s. Rarely needed: type the Bazel flag directly (`--config=ci`) and it is forwarded as-is. This wrapper is the way out when a Bazel flag collides with one of this task's own flags, and it stays supported for that. Repeat to pass multiple." % build_phrase,
         ),
         "bazel_startup_flags": args.string_list(
             long = "bazel-startup-flag",
-            description = "Additional Bazel startup flags. Rarely needed — type the startup flag before the task name (`aspect --host_jvm_args=-Xmx2g build`) and it is forwarded as-is. This wrapper is the way out when a startup flag collides with one of this task's own flags. Repeat to pass multiple. Note: changing startup flags restarts the Bazel server.",
+            description = "Additional Bazel startup flags. Rarely needed: type the startup flag before the task name (`aspect --host_jvm_args=-Xmx2g build`) and it is forwarded as-is. This wrapper is the way out when a startup flag collides with one of this task's own flags. Repeat to pass multiple. Note: changing startup flags restarts the Bazel server.",
         ),
     } | _passthrough_args()
 
@@ -928,14 +937,5 @@ overlay_rc = _overlay_rc
 testonly_flags_delta = _flags_delta
 testonly_requested_config_names = _requested_config_names
 testonly_eviction_retry_flag = _eviction_retry_flag
-
-# Exported for the unit tests: the per-entry section rule is only reachable from
-# AXL through a `task_flags` hook (the `extra_*_flags` fields are `list[str]`, so
-# the constructor rejects a tuple), and the rule has to hold for all four
-# sections, not just the one a hook happens to use. Both halves are exported so
-# a test composes them the way `_resolve_flags` does — plan, then apply — rather
-# than through a second composition production never runs.
-testonly_plan_sections = _plan_sections
 testonly_label_by_value = _label_by_value
-testonly_apply_plan = _apply_plan
 testonly_unscoped_injected = _UNSCOPED_INJECTED

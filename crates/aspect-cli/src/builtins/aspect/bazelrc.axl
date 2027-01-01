@@ -165,10 +165,11 @@ load(
     "render_bazelrc",
     "startup_flags_for_rc",
 )
-load("./private/lib/deployment_flags.axl", "AUTO", "BARE", "REMOTE_CAPABILITIES", "capability_label", "join_and", "no_bazel_endpoint_message", "parse_remote", "serves_bazel_endpoint")
+load("./private/lib/deployment_flags.axl", "AUTO", "BARE", "REMOTE_CAPABILITIES", "capability_label", "no_bazel_endpoint_message", "parse_remote", "serves_bazel_endpoint")
 load("./private/lib/deployment_rc.axl", "config_collisions", "config_name", "deployment_configs", "deployment_environment", "deployment_group_auth", "login_hint")
 load("./private/lib/environment.axl", "bazel_misdetects_color", "detail", "detect_ci", "env_names_deployment", "get_workflows_environment", "info", "is_aspect_workflows_runner", "warn")
 load("./private/lib/rc_groups.axl", "HOST_GROUPS", "bes_chains", "enable_lines", "rc_groups")
+load("./private/lib/text.axl", "join_series")
 
 _BAZEL_BOUNDARY_FILES = ["MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE"]
 
@@ -333,7 +334,7 @@ def _announce_remote_spec(ctx: TaskContext, value: str, spec, reason: str, machi
     wanted = [capability_label(name) for name in REMOTE_CAPABILITIES if spec.on[name]]
     if wanted:
         detail(ctx.std, "--remote=auto: %s, so the deployment's %s %s enabled for every `bazel` build here. `--remote=none` leaves them defined but off." %
-                        (reason, join_and(wanted), "is" if len(wanted) == 1 else "are"))
+                        (reason, join_series(wanted), "is" if len(wanted) == 1 else "are"))
     elif not reason:
         # On CI with nothing enabled, the decline said why in its own words.
         detail(ctx.std, "--remote=auto: not CI, so no endpoint is enabled - a developer's rc stays inert until a --config names one. `--remote` enables the remote cache and BES backend here.")
@@ -609,11 +610,11 @@ _BAZELRC_ARGS = {
         long = "home",
         default = AUTO,
         bare = "true",
-        description = "Write the machine's rc under the home directory — `~/.aspect/bazelrc`, imported by `~/.bazelrc` — instead of the checkout's `.aspect/bazelrc`, which is meant to be committed. `auto`, the default, is on for CI (an Aspect Workflows runner, the ASPECT_WORKFLOWS_* environment, or any CI host) and off elsewhere: a CI checkout is a throwaway a job may commit from, the home directory is where a machine's own configuration belongs, and only a machine's rc enables anything. Pass --home=false to write the checkout's rc anyway. Cannot be combined with --output, which names the path itself.",
+        description = "Write the machine's rc under the home directory (`~/.aspect/bazelrc`, imported by `~/.bazelrc`) instead of the checkout's `.aspect/bazelrc`, which is meant to be committed. `auto`, the default, is on for CI (an Aspect Workflows runner, the ASPECT_WORKFLOWS_* environment, or any CI host) and off elsewhere: a CI checkout is a throwaway a job may commit from, the home directory is where a machine's own configuration belongs, and only a machine's rc enables anything. Pass --home=false to write the checkout's rc anyway. `--home` (or `--home=true`) cannot be combined with --output, which names the path itself; with `auto` or `false`, --output names where the rc is written.",
     ),
     "output": args.string(
         default = "",
-        description = "Rc file to write instead of the default `<base>/.aspect/bazelrc` — the base being the home directory on CI and the workspace root elsewhere, per --home. Parent directories are created if needed. Only file output is supported — there is no stdout mode.",
+        description = "Rc file to write instead of the default `<base>/.aspect/bazelrc`, the base being the home directory on CI and the workspace root elsewhere, per --home. Parent directories are created if needed. Only file output is supported: there is no stdout mode.",
     ),
     "import_into": args.string(
         long = "import-into",
@@ -624,11 +625,11 @@ _BAZELRC_ARGS = {
         long = "remote",
         default = AUTO,
         bare = BARE,
-        description = "Which of the deployment's remote endpoints this rc turns on for every `bazel` build, test or run, in the same grammar as `aspect build --remote`: bare --remote enables its remote cache and BES backend, `exec` adds remote execution (never implied), `no-cache` / `no-bes` / `no-exec` subtract, and `none` enables nothing. The default, `auto`, is bare --remote on CI — where a `bazel` call has no one to ask — and `none` elsewhere, leaving a developer's rc inert until a --config names something. Endpoints come from the ASPECT_WORKFLOWS_* environment where it names them, and from the default deployment otherwise. Only a machine's rc enables anything: a checkout's is shared by every host that builds it, so its sections stay opt-in whatever this says.",
+        description = "Which of the deployment's remote endpoints this rc turns on for every `bazel` build, test or run, in the same grammar as `aspect build --remote`: bare --remote enables its remote cache and BES backend, `exec` adds remote execution (never implied), `no-cache` / `no-bes` / `no-exec` subtract, and `none` enables nothing. The default, `auto`, is bare --remote on CI, where a `bazel` call has no one to ask, and `none` elsewhere, leaving a developer's rc inert until a --config names something. Endpoints come from the ASPECT_WORKFLOWS_* environment where it names them, and from the default deployment otherwise. Only a machine's rc enables anything: a checkout's is shared by every host that builds it, so its sections stay opt-in whatever this says.",
     ),
     "force": args.boolean(
         default = False,
-        description = "Regenerate the rc even though it is already there, discarding whatever was edited into it. Without this an existing one is left alone: a checkout's is a starting point the repository owns, and a machine's may belong to a persistent runner someone set up by hand. An Aspect Workflows runner reaches this fresh every job — its agent removes ~/.aspect beforehand — so the two behave the same there.",
+        description = "Regenerate the rc even though it is already there, discarding whatever was edited into it. Without this an existing one is left alone: a checkout's is a starting point the repository owns, and a machine's may belong to a persistent runner someone set up by hand. An Aspect Workflows runner reaches this fresh every job (its agent removes ~/.aspect beforehand), so the two behave the same there.",
     ),
     "omit_bazel_flags": args.string_list(
         long = "omit-bazel-flag",
@@ -639,7 +640,7 @@ _BAZELRC_ARGS = {
 bazelrc = task(
     group = ["setup"],
     summary = "Write a Bazel rc that points vanilla `bazel` calls at Aspect's remote services and recommended optimizations.",
-    description = "Write a Bazel rc so vanilla `bazel` calls pick up the same configuration that `aspect <task>` injects. Off CI the rc goes to `<workspace>/.aspect/bazelrc` and the workspace `.bazelrc` gains `try-import %workspace%/.aspect/bazelrc` at its top under a comment, added once, so the repository's own lines override — commit both. On CI the same pair is written under the home directory instead (`~/.aspect/bazelrc`, imported by `~/.bazelrc`): the machine's own rc, never committed, so nothing of this machine's lands in a checkout a job may commit from. That is --home's `auto`; --home=false writes the checkout's rc on CI even so. Every flag sits in a named `--config` group — `aspect-cache`, `aspect-bes`, `aspect-exec-log`, `aspect-<ci host>`, `aspect-runner`, and the opt-in `aspect-exec` — and a machine's rc enables the groups that apply on this host (`bazel build --announce_rc` shows which group set what). On CI that adds a remote cache and BES — the runner's own where the `ASPECT_WORKFLOWS_*` environment names them, the default deployment's otherwise — while remote execution waits to be named, since a cluster may serve it where most jobs still want their actions local. --remote picks among them in the same grammar as `aspect build --remote` (bare, `exec`, `no-cache` / `no-bes` / `no-exec`, `none`); its default, `auto`, is that CI behavior and nothing off CI. Deployment sections let a call name a deployment other than the default, each bringing the tuning its endpoints justify: `--config=aspect-cloud` for Aspect Cloud's remote cache + BES, `--config=aspect-<name>` for a configured deployment (`aspect auth status`), and `--config=aspect-<name>-exec` to add its remote execution — authenticated through the `aspect get` credential helper. No section names the default deployment, which `aspect auth use` could change under a committed file. `aspect ci bazelrc` is an alias.",
+    description = "Write a Bazel rc so vanilla `bazel` calls pick up the same configuration that `aspect <task>` injects. Off CI the rc goes to `<workspace>/.aspect/bazelrc` and the workspace `.bazelrc` gains `try-import %workspace%/.aspect/bazelrc` at its top under a comment, added once, so the repository's own lines override; commit both. On CI the same pair is written under the home directory instead (`~/.aspect/bazelrc`, imported by `~/.bazelrc`): the machine's own rc, never committed, so nothing of this machine's lands in a checkout a job may commit from. That is --home's `auto`; --home=false writes the checkout's rc on CI even so. Every flag sits in a named `--config` group (`aspect-cache`, `aspect-bes`, `aspect-exec-log`, `aspect-<ci host>`, `aspect-runner`, and the opt-in `aspect-exec`), and a machine's rc enables the groups that apply on this host (`bazel build --announce_rc` shows which group set what). On CI that adds a remote cache and BES (the runner's own where the `ASPECT_WORKFLOWS_*` environment names them, the default deployment's otherwise), while remote execution waits to be named, since a cluster may serve it where most jobs still want their actions local. --remote picks among them in the same grammar as `aspect build --remote` (bare, `exec`, `no-cache` / `no-bes` / `no-exec`, `none`); its default, `auto`, is that CI behavior and nothing off CI. Deployment sections let a call name a deployment other than the default, each bringing the tuning its endpoints justify: `--config=aspect-cloud` for Aspect Cloud's remote cache + BES, `--config=aspect-<name>` for a configured deployment (`aspect auth status`), and `--config=aspect-<name>-exec` to add its remote execution, each authenticated through the `aspect get` credential helper. No section names the default deployment, which `aspect auth use` could change under a committed file. `aspect ci bazelrc` is an alias.",
     implementation = _bazelrc_impl,
     args = _BAZELRC_ARGS,
 )

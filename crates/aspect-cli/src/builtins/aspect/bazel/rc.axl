@@ -7,11 +7,14 @@
 result with `ctx.bazel.use_rc` and prints the parsed-rc disclosure. `sibling`
 builds the same rc around transformed startup flags, for a phase that needs its
 own Bazel server, and sets nothing. `hook_flags` fires the trait's post-rc
-`rc_flags` hooks against an rc, and `with_flags` layers per-invocation extras
-onto one. `RC_FLAGS_HOOK` is the `flag_origins` label (`ctx.bazel.build`,
-`parse_rc`) of a flag `hook_flags` returned, and `flags_and_origins` puts a
-call's hook flags and its own together with their labels, for the TUI's Details
-tab to name where each came from."""
+`rc_flags` hooks against an rc, and `with_flags` layers a task's own
+per-invocation extras onto one. `RC_FLAGS_HOOK` is the `flag_origins` label
+(`ctx.bazel.build`, `parse_rc`) of a flag `hook_flags` returned, and
+`flags_and_origins` puts a call's hook flags and its own together with their
+labels, for the TUI's Details tab to name where each came from. Every task
+passes the hook flags to its Bazel call that way, as per-call `flags`, never
+through the rc, so they land after the whole rc expansion (rank 14 of the
+precedence table in `bazel/flags.axl`)."""
 
 load("@aspect//bazel/announce.axl", "announce_value")
 load(
@@ -63,6 +66,7 @@ def _resolve_rc(
     `_settle_rc` in `bazel/flags.axl`). Emits the `bazel.flags` trace event,
     its flags redacted as any shown command line is (`bazel.redact_flags`),
     its `role` field `trace_role`: `"task"` for the rc the task runs under,
+    `"task-late"` for one it resolves again after adding flags,
     `"sibling"` for one a `sibling` phase builds. Internal: the module-level
     export is for the tasks that parse an rc without setting it (`cache
     diff`).
@@ -120,6 +124,15 @@ def _setup(ctx, command: str, base_flags: list = [], checked_command: str = "", 
 
     return rc
 
+def _announce_added(ctx, command: str, flags: list) -> None:
+    """Print the parsed-rc disclosure's `client` line for `flags`, added to an
+    rc `setup` already disclosed, when the disclosure is on, and always to the
+    debug log, as `setup` does."""
+    added = ctx.bazel.new_rc(flags = flags, flag_origins = ["call_flags"] * len(flags))
+    if announce_value(ctx, ctx.args.announce_bazel_rc):
+        print(ctx.bazel.announce_rc(added, command = command, ansi = ctx.std.io.stderr.color))
+    debug(ctx.std, ctx.bazel.announce_rc(added, command = command, ansi = False))
+
 def _sibling(ctx, startup_transform, base_flags: list = []):
     """The rc `setup` would parse from the same `base_flags`, with the resolved
     startup flags run through `startup_transform` (a `list -> list`), for a phase
@@ -132,8 +145,9 @@ def _sibling(ctx, startup_transform, base_flags: list = []):
 
 def _hook_flags(ctx, rc, command: str) -> list:
     """Fire the trait's post-rc `rc_flags` hooks against the resolved `rc` and
-    concatenate the flags they return. Applied by every bazel-driving task after
-    resolving its rc."""
+    concatenate the flags they return. Every bazel-driving task calls it after
+    resolving its rc and passes the result as its Bazel call's `flags`
+    (`flags_and_origins`)."""
     out = []
     for hook in ctx.traits[BazelTrait].rc_flags:
         out.extend(hook(ctx, rc, command))
@@ -149,23 +163,20 @@ def _flags_and_origins(own_before: list = [], hook_flags: list = [], own_flags: 
     origins = ["call_flags"] * len(own_before) + [RC_FLAGS_HOOK] * len(hook_flags) + ["call_flags"] * len(own_flags)
     return (flags, origins)
 
-def _with_flags(ctx, rc, flags: list[str] = [], hook_flags: list[str] = []):
-    """`rc` with `hook_flags`, those `bazel_rc.hook_flags` returned, then
-    `flags`, the task's own, layered on top as command-line extras, each
-    labelled with where it came from (a `BazelTrait.rc_flags` hook, or added
-    by the task) for the TUI's Details tab.
-
-    The bazelrc is the only build input `ctx.bazel.run` and `run_all`
-    take, so per-invocation extras (endpoint auth from `hook_flags`, a release
-    build's `--noremote_upload_local_results`) reach the build by becoming part
-    of it. Extras that request a `--config` go through `overlay_rc` and
-    `rc.merge` instead, so the config is settled as the task's own are.
-    The merged command expands the extras after everything the rc files
-    say, so they win under Bazel's last-wins rule. `rc` comes back
+def _with_flags(ctx, rc, flags: list[str] = []):
+    """`rc` with `flags`, the task's own (a release build's
+    `--noremote_upload_local_results`), layered on top as command-line extras,
+    each labelled as added by the task for the TUI's Details tab, so every
+    Bazel call under the rc gets them. Extras that request a `--config` go
+    through `overlay_rc` and `rc.merge` instead, so the config is settled as
+    the task's own are. The merged command expands the extras after everything
+    the rc files say, as unscoped caller flags at the end of rank 9 of the
+    precedence table in `bazel/flags.axl`. Hook flags never come through
+    here: pass them per call (`flags_and_origins`). `rc` comes back
     unchanged when there are none."""
-    if not hook_flags and not flags:
+    if not flags:
         return rc
-    (extras_flags, origins) = _flags_and_origins(hook_flags = hook_flags, own_flags = flags)
+    (extras_flags, origins) = _flags_and_origins(own_flags = flags)
     extras = ctx.bazel.new_rc(flags = extras_flags, flag_origins = origins)
     if rc == None:
         return extras
@@ -180,6 +191,9 @@ bazel_rc = namespace(
 
 # Shared with tasks that parse their rc without setting it (`cache diff`).
 resolve_rc = _resolve_rc
+
+# Shared with the lint task, which adds flags after `setup` disclosed the rc.
+announce_added_flags = _announce_added
 
 # Shared with the tasks that pass the hooks' flags to a Bazel call themselves.
 flags_and_origins = _flags_and_origins

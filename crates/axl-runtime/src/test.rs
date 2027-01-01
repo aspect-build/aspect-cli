@@ -48,7 +48,7 @@ use crate::engine::history::{History, Retention};
 use crate::engine::store::Env;
 use crate::eval::api::{dialect, get_globals};
 use crate::eval::{Loader, ModuleEnv, MultiPhaseEval, PhaseFailures};
-use crate::module::Mod;
+use crate::module::{Mod, UseKind};
 
 /// Turn whatever a tolerant phase came back with into the test's error.
 ///
@@ -484,9 +484,11 @@ impl EvalBuilder {
             tmp.path().to_path_buf(),
         );
         for symbol in &self.features {
-            root_mod
-                .features
-                .push((script_path.clone(), symbol.clone()));
+            root_mod.declare(
+                UseKind::Feature,
+                "test.axl".to_owned(),
+                vec![symbol.clone()],
+            )?;
         }
         // Declared before the runtime, so it is dropped after it.
         let mut loader_slot = None;
@@ -607,10 +609,12 @@ const BASIL_BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 ///     can spawn.
 ///   - **Cargo**: `cargo test -p axl-runtime` doesn't build sibling
 ///     workspace binaries, so we shell out once to `cargo build -p basil`
-///     and locate the resulting binary alongside our own test exe. Same
-///     recursive-cargo pattern that `assert_cmd`/`escargot` use: by the
-///     time test binaries are running, the parent cargo's build lock is
-///     released, so the inner `cargo build` succeeds.
+///     and take `<profile>/basil` from the cargo profile folder that holds
+///     our own test exe, in `<profile>/deps/` or, in cargo's newer layout,
+///     `<profile>/build/<package>/<hash>/out/`. Same recursive-cargo pattern
+///     that `assert_cmd`/`escargot` use: by the time test binaries are
+///     running, the parent cargo's build lock is released, so the inner
+///     `cargo build` succeeds.
 ///
 /// The outcome is cached, a failure too: every test that needs basil panics
 /// with the same message, and a build that failed or wedged is never run
@@ -687,24 +691,19 @@ fn find_basil() -> Result<String, String> {
         return Err(format!("cargo build -p basil failed (status: {status})"));
     }
 
-    // Cargo writes the binary alongside the test binary's parent.
-    // current_exe() = target/<profile>/deps/<test>-<hash>;
-    // basil lives at target/<profile>/basil.
     let test_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let mut path: PathBuf = test_exe
-        .parent()
-        .ok_or("the test binary has no parent directory")?
-        .to_path_buf();
-    if path.ends_with("deps") {
-        path.pop();
-    }
-    path.push("basil");
-    if !path.exists() {
-        return Err(format!(
-            "basil not found at {} after `cargo build -p basil`",
-            path.display()
-        ));
-    }
+    let path = test_exe
+        .ancestors()
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))
+        .and_then(|dir| dir.parent())
+        .map(|profile| profile.join("basil"))
+        .filter(|basil| basil.is_file())
+        .ok_or_else(|| {
+            format!(
+                "basil not found in the cargo profile folder above {} after `cargo build -p basil`",
+                test_exe.display()
+            )
+        })?;
     Ok(path.to_string_lossy().into_owned())
 }
 

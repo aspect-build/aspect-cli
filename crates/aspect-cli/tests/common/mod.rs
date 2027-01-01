@@ -25,9 +25,10 @@ pub fn aspect_cli() -> String {
             .unwrap_or_else(|e| panic!("ASPECT_CLI_BIN={p:?} not found: {e}"))
             .to_string_lossy()
             .into_owned(),
-        Err(_) => option_env!("CARGO_BIN_EXE_aspect-cli")
-            .expect("set ASPECT_CLI_BIN or run under cargo")
-            .to_string(),
+        Err(_) => match option_env!("CARGO_BIN_EXE_aspect-cli") {
+            Some(p) => p.to_string(),
+            None => panic!("set ASPECT_CLI_BIN or run under cargo"),
+        },
     }
 }
 
@@ -207,6 +208,8 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         "KITTY_WINDOW_ID",
         "WT_SESSION",
         "VTE_VERSION",
+        "INSIDE_EMACS",
+        "CODESPACES",
         "SSH_CONNECTION",
         "SSH_TTY",
     ];
@@ -234,6 +237,9 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     // background sets its own.
     env.insert("COLORFGBG".into(), "15;0".into());
     env.insert("TERM".into(), "xterm-256color".into());
+    // Not December 25th, so the default theme is `aspect` whatever the
+    // clock says. A test of Christmas Day sets its own.
+    env.insert("ASPECT_TEST_TODAY".into(), "06-15".into());
     // A task that keeps a history (any but `keep_history = False`) writes
     // its record to the test's own, not the user's. A test that reads the history names
     // its own after this.
@@ -295,8 +301,9 @@ pub fn without_coding_agent(cmd: &mut std::process::Command) -> &mut std::proces
 /// Bazel sets `BASIL_BIN` from the `rust_test` rule's `env` via
 /// `$(rootpath //crates/basil)`, relative to the runfiles root that is a
 /// Bazel-run test's cwd. Under cargo, `CARGO_BIN_EXE_*` covers only this
-/// crate's own binaries, so basil is built on demand and found next to this
-/// test executable — the same recursive-cargo pattern `axl_runtime::test` uses.
+/// crate's own binaries, so basil is built on demand and found in the
+/// profile directory that holds this test executable ([`cargo_built_basil`]),
+/// the same recursive-cargo pattern `axl_runtime::test` uses.
 #[allow(dead_code)]
 pub fn basil_bin() -> &'static str {
     use std::path::{Path, PathBuf};
@@ -311,13 +318,7 @@ pub fn basil_bin() -> &'static str {
                 .to_string_lossy()
                 .into_owned();
         }
-        let test_exe = std::env::current_exe().expect("current_exe");
-        let mut path: PathBuf = test_exe.parent().expect("test exe parent").to_path_buf();
-        if path.ends_with("deps") {
-            path.pop();
-        }
-        path.push("basil");
-        if !path.exists() {
+        if cargo_built_basil().is_none() {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
             // Only reached under cargo, which sets CARGO_MANIFEST_DIR for test
             // binaries. Read at run time: env! would embed the build path.
@@ -339,9 +340,33 @@ pub fn basil_bin() -> &'static str {
                 .expect("invoking cargo to build basil");
             assert!(status.success(), "cargo build -p basil failed: {status}");
         }
-        assert!(path.exists(), "basil not found at {}", path.display());
-        path.to_string_lossy().into_owned()
+        let test_exe = std::env::current_exe().expect("current_exe");
+        cargo_built_basil()
+            .unwrap_or_else(|| {
+                panic!(
+                    "basil not found in the cargo profile folder above {}",
+                    test_exe.display()
+                )
+            })
+            .to_string_lossy()
+            .into_owned()
     })
+}
+
+/// `basil` in the cargo profile folder that holds this test executable, if
+/// built: cargo writes basil to `target/<profile>/basil`, and the test
+/// executable to `<profile>/deps/` or, in cargo's newer layout,
+/// `<profile>/build/<package>/<hash>/out/`. So the profile folder is the
+/// parent of the nearest `deps` or `build` folder above the test executable.
+#[allow(dead_code)]
+fn cargo_built_basil() -> Option<std::path::PathBuf> {
+    let test_exe = std::env::current_exe().ok()?;
+    let basil = test_exe
+        .ancestors()
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))?
+        .parent()?
+        .join("basil");
+    basil.is_file().then_some(basil)
 }
 
 /// The pids of every process under `pid`, its children's children too,
@@ -449,4 +474,31 @@ impl Drop for KillIfRunning {
             unsafe { libc::kill(self.pid, libc::SIGKILL) };
         }
     }
+}
+
+/// Lines for a `config.axl`'s `config` body, its `BazelTrait` as `t`: a
+/// feature drawing its own screen from the feed with nothing shown, as the
+/// TUI's bridge does, with `output_frame`, `output_end` and `build_event`
+/// hooks that print markers for [`assert_console_hooks_ran`].
+#[allow(dead_code)]
+pub const CONSOLE_HOOKS: &str = r#"    t.output_display = "none"
+    t.output_frame.append(lambda ctx, build: print("FRAME-HOOK-RAN", build.output_feed() != None))
+    t.output_end.append(lambda ctx, build: print("END-HOOK-RAN"))
+    t.build_event.append(lambda ctx, event: print("BUILD-EVENT"))
+"#;
+
+/// With [`CONSOLE_HOOKS`], the console's hooks ran for a build as for
+/// `aspect build`'s: an `output_frame` while the build's events were
+/// drained (before the last of them), not only once it ended, and
+/// `output_end` after them.
+#[allow(dead_code)]
+pub fn assert_console_hooks_ran(stderr: &str) {
+    let first_frame = stderr.find("FRAME-HOOK-RAN True").expect(stderr);
+    let last_event = stderr.rfind("BUILD-EVENT").expect(stderr);
+    assert!(
+        first_frame < last_event,
+        "no frame while draining:\n{stderr}"
+    );
+    let end = stderr.find("END-HOOK-RAN").expect(stderr);
+    assert!(last_event < end, "{stderr}");
 }

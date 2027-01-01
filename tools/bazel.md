@@ -1,6 +1,6 @@
 # `tools/bazel` wrapper — transparent Aspect routing
 
-> **Source of truth:** <https://github.com/aspect-build/aspect-cli/blob/main/tools/bazel> (and this doc at `tools/bazel.md` alongside it). Both files are designed to be **vendored** into your workspace via the install instructions below — your `tools/bazel` and `tools/bazel.md` are copies of the upstream files. When upstream changes (routing tweaks, doc updates), re-run the vendor step to pull the latest.
+> **Source of truth:** <https://github.com/aspect-build/aspect-cli/blob/main/tools/bazel> (and this doc at `tools/bazel.md` alongside it). Both files are designed to be **vendored** into your workspace via the install instructions below — your `tools/bazel` and `tools/bazel.md` are copies of the upstream files. When upstream changes (routing tweaks, doc updates), re-run `aspect setup tools-bazel-wrapper` to pull the latest.
 
 A drop-in `tools/bazel` shell script that lets developers keep typing `bazel` while still reaching Aspect-specific functionality (`lint`, `format`, `delivery`, …) and Aspect's value-added wrappers around `build` / `test`.
 
@@ -75,7 +75,19 @@ The wrapper keeps one small list, `BAZEL_STARTUP_VALUE_FLAGS` (16 entries), and 
 
 ## Installing in your repo
 
-Grab the script straight from this repo and drop it in your own `tools/` directory, along with this doc so your team has the routing reference:
+The Aspect CLI vendors both files for you. From anywhere in your workspace:
+
+```sh
+aspect setup tools-bazel-wrapper
+git add tools/bazel tools/bazel.md
+```
+
+It writes `tools/bazel` (executable) and this doc beside it, resolved from the newest published release tag rather than `main`, so what you commit is a known version. `--version=<tag>` pins a different one, `--dry-run` shows what would change, and re-running is idempotent: an up-to-date copy is left alone and a newer release is offered as an upgrade. Two more worth knowing:
+
+- `aspect setup tools-bazel-wrapper --check` writes nothing and exits non-zero when `tools/bazel` is missing or stale, so CI can gate on the vendored copy keeping up.
+- `aspect setup tools-bazel-wrapper --uninstall` removes both files again. It refuses to delete a `tools/bazel` that isn't the Aspect wrapper.
+
+The command needs Aspect CLI [v2026.38.14](https://github.com/aspect-build/aspect-cli/releases/tag/v2026.38.14) or newer. On an older CLI, or on a machine without `aspect`, grab the files by hand instead:
 
 ```sh
 mkdir -p tools
@@ -86,7 +98,9 @@ chmod +x tools/bazel
 git add tools/bazel tools/bazel.md
 ```
 
-Make sure the `bazel` on your `PATH` is [Bazelisk](https://github.com/bazelbuild/bazelisk) — it's what execs `tools/bazel` (the real bazel binary doesn't). Every Bazelisk release since 2019 honors the hook. No other changes needed.
+That form tracks `main`, so pin to a release tag in `base` if you want the same reproducibility the command gives you.
+
+Either way, make sure the `bazel` on your `PATH` is [Bazelisk](https://github.com/bazelbuild/bazelisk) — it's what execs `tools/bazel` (the real bazel binary doesn't). Every Bazelisk release since 2019 honors the hook. No other changes needed.
 
 ## Trace output
 
@@ -102,10 +116,10 @@ When the wrapper forwards **straight to bazel** (e.g. `bazel info`, `bazel query
 
 Env vars:
 
-- `ASPECT_WRAPPER_TRACE=1` — print the trace on every exec, including bazel forwarding. Also forces the line on even when stderr is not a TTY (useful for piping debug output to a file).
+- `ASPECT_WRAPPER_TRACE=1` — print the trace on every exec, including bazel forwarding. Also makes the line grey when stderr is not a TTY.
 - `ASPECT_WRAPPER_QUIET=1` — suppress the trace entirely. Wins over `TRACE`.
 
-The trace is silent under non-TTY stderr by default, so CI logs and command-substitution captures aren't polluted.
+A route through `aspect` traces whether or not stderr is a TTY; only `ASPECT_WRAPPER_QUIET` silences it. The line is grey on a TTY, with `ASPECT_WRAPPER_TRACE`, and on CI: when `BUILDKITE`, `GITHUB_ACTIONS`, `CIRCLECI` or `GITLAB_CI` is set, or `CI` is set to anything but empty, `0` or `false` (case ignored). Elsewhere, such as a command-substitution capture, it is plain text.
 
 ## Skip mode — total bypass
 

@@ -274,11 +274,13 @@ impl Style {
             open,
             info: palette.sgr("label.info"),
             recap: palette.sgr("label.error"),
-            error: palette.sgr(if palette.bazel() == aspect_theme::Bazel::Tool {
-                "label.error"
-            } else {
-                "bazel.error"
-            }),
+            error: palette.sgr(
+                if palette.bazel_colors() == aspect_theme::BazelColors::Bazel {
+                    "label.error"
+                } else {
+                    "bazel.error"
+                },
+            ),
         }
     }
 

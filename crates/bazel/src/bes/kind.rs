@@ -82,7 +82,7 @@ pub fn event_kind_help() -> String {
         .collect();
     legacy.sort_unstable();
     format!(
-        "name a payload the way `type(event.payload)` reports it — {} — or use \
+        "name a payload the way `type(event.payload)` reports it ({}) or use \
          one of the older aliases, also accepted: {}",
         types.join(", "),
         legacy.join(", "),

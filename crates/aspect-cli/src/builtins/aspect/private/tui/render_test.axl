@@ -1182,14 +1182,14 @@ def _run_layers(ctx):
     ended["browser"] = new_browser(None)
     ended["browser"]["now_ms"] = stamp_ms(record["started"]) + 2 * 60000
     head = lambda s, cols: _visible(render(s, cols, 30)).split("\n")[0].rstrip(" \r")
-    _eq("ended, wide", head(ended, 120), " ✔ aspect build //app:bin --config=ci · ok · 6.3s · 2m ago")
-    _eq("ended, the age gone first, the command whole", head(ended, 50), " ✔ aspect build //app:bin --config=ci · ok · 6.3s")
-    _eq("ended, then the time", head(ended, 46), " ✔ aspect build //app:bin --config=ci · ok")
-    _eq("the command whole fitting nowhere: the flags gone, the label before them, nothing brought back", [head(ended, c) for c in (40, 36)], [" ✔ aspect build //app:bin … · ok"] * 2)
+    _eq("ended, wide", head(ended, 120), " ✓ aspect build //app:bin --config=ci · ok · 6.3s · 2m ago")
+    _eq("ended, the age gone first, the command whole", head(ended, 50), " ✓ aspect build //app:bin --config=ci · ok · 6.3s")
+    _eq("ended, then the time", head(ended, 46), " ✓ aspect build //app:bin --config=ci · ok")
+    _eq("the command whole fitting nowhere: the flags gone, the label before them, nothing brought back", [head(ended, c) for c in (40, 36)], [" ✓ aspect build //app:bin … · ok"] * 2)
     typed = dict(ended, past = _ended_record(argv = ["/bin/aspect", "build", "--config=ci", "//app:bin"]))
-    _eq("ended, whole: in the order it was typed, as while it ran", head(typed, 120), " ✔ aspect build --config=ci //app:bin · ok · 6.3s · 2m ago")
-    _eq("the age gone first, the order kept", head(typed, 50), " ✔ aspect build --config=ci //app:bin · ok · 6.3s")
-    _eq("cut: the flags gone, the label before them, the time not back", head(typed, 40), " ✔ aspect build //app:bin … · ok")
+    _eq("ended, whole: in the order it was typed, as while it ran", head(typed, 120), " ✓ aspect build --config=ci //app:bin · ok · 6.3s · 2m ago")
+    _eq("the age gone first, the order kept", head(typed, 50), " ✓ aspect build --config=ci //app:bin · ok · 6.3s")
+    _eq("cut: the flags gone, the label before them, the time not back", head(typed, 40), " ✓ aspect build //app:bin … · ok")
     _eq("a narrower screen never shows more", [len(head(typed, c).split(" · ")) for c in range(120, 30, -1)] == sorted([len(head(typed, c).split(" · ")) for c in range(120, 30, -1)], reverse = True), True)
 
     # As the run ends at 100 columns: the header it had while it ran keeps
@@ -1199,7 +1199,7 @@ def _run_layers(ctx):
     going["browser"] = new_browser(None)
     taken = dict(going, past = _ended_record(argv = ["/bin/aspect"] + words))
     taken["browser"]["now_ms"] = stamp_ms(record["started"]) + 2 * 60000
-    _eq("as it ends, 100 columns: the command as it ran", (head(going, 100).startswith(" ✔ aspect " + " ".join(words) + " · "), head(taken, 100)), (True, " ✔ aspect " + " ".join(words) + " · ok · 6.3s"))
+    _eq("as it ends, 100 columns: the command as it ran", (head(going, 100).startswith(" ✓ aspect " + " ".join(words) + " · "), head(taken, 100)), (True, " ✓ aspect " + " ".join(words) + " · ok · 6.3s"))
     failed = dict(ended, past = _ended_record(outcome = "failed", exit_code = 1))
     _eq("ended in a failure", head(failed, 120), " ✗ aspect build //app:bin --config=ci · exit 1 · 6.3s · 2m ago")
     stopped = dict(ended, past = _ended_record(outcome = "cancelled", exit_code = 8, cancelled = True))
@@ -1209,7 +1209,7 @@ def _run_layers(ctx):
 
     # Another run shown while one goes: nothing of the run going.
     aside = dict(ended, child = _going_child(argv = ["aspect", "test", "//t:all"]), aside = _screen(ctx, ["y"], progress = ["[4 / 14] 1 action running"]))
-    _eq("nothing of the run going", (head(aside, 120).startswith(" ✔ aspect build //app:bin"), "running" in head(aside, 120)), (True, False))
+    _eq("nothing of the run going", (head(aside, 120).startswith(" ✓ aspect build //app:bin"), "running" in head(aside, 120)), (True, False))
 
 def _pane_and_stop(ctx):
     """The pane's blocks: each command's input line, on the `input` role's
@@ -2111,7 +2111,7 @@ def _impl(ctx: TaskContext) -> int:
     # The keys row fits, ending with `? keys` where it can.
     for focus, ended in [("output", False), ("output", True), ("failures", False)]:
         for cols in [10, 40, 80, 200]:
-            row = keys_row(_screen(ctx, [], focus = focus, ended = ended, fails = [act]), cols)
+            row = _visible(keys_row(_screen(ctx, [], focus = focus, ended = ended, fails = [act]), cols))
             if len(row) > cols:
                 fail("keys_row at %d columns is %d wide: %r" % (cols, len(row), row))
             if cols >= 40 and "? keys" not in row:
@@ -2601,6 +2601,19 @@ def _impl(ctx: TaskContext) -> int:
     _eq("] steps over every row, an other error's too", seen, ["//s:a · Genrule", "Other error from Bazel", "//s:a · Genrule"])
     on_key(stepping, "[", 10)
     _eq("[ steps back", stepping["view"]["title"], "Other error from Bazel")
+
+    # A failed target with no record of its own: its view shows the lines
+    # of its own error the console ties to it, titled with their location;
+    # with none, that Bazel's events give no reason.
+    subject = "\x1b[31m\x1b[1mERROR: \x1b[0m/ws/tc/BUILD:3:9: While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:\n  //tc:tt\n"
+    for console, want in [
+        (subject, ("//tc:x · /ws/tc/BUILD:3:9", ["While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:", "  //tc:tt"])),
+        ("", ("//tc:x", ["(Bazel's events give no reason; its error is in the console)"])),
+    ]:
+        bare = _screen(ctx, ["x"], building = False, ended = True, ansi = ctx.std.re.compile(ANSI), collected_errors = {"blocks": [_headed({"kind": "error", "text": console})] if console else [], "not_kept": 0, "stdout": False, "color": True})
+        bare["counts"]["failures"].append("//tc:x")
+        on_key(bare, "]", 10)
+        _eq("no record, %r: its view" % console[:12], (bare["view"]["title"], bare["view"]["lines"]), want)
 
     # Bazel's events carry UTF-8 as Latin-1: decoded back; other text kept.
     _eq("decoded", repaired("//ar2:usesl\u00d0\u00b5"), "//ar2:usesl\u0435")
@@ -3640,6 +3653,18 @@ def _impl(ctx: TaskContext) -> int:
     _eq("the dropped builds' failures summed", (dropping["builds_dropped"], dropping["builds_dropped_summary"]["targets_failed_own"], failures.run_pair(dropping)), (2, 2, (3, 0)))
     _eq("the header's pair counts them", "3 failed" in _visible(render(dropping, 120, 24)).split("\n")[0], True)
 
+    # A target pattern that failed in a dropped build is no target, but a
+    # failure all the same: summed apart, still in the run's pair.
+    patterned = _screen(ctx, ["x"], building = True, task = "build", builds_kept = 1)
+    for i in range(2):
+        new_build(patterned, i * 1000)
+        if i == 0:
+            failure_records.collect_event(patterned, struct(kind = "pattern_expanded", id = struct(pattern = ["//lm:all"]), payload = struct(reason = "loading_failure", description = "no such package 'lm'"), payload_kind = "aborted", children = []))
+        fold_build(patterned, i * 1000 + 500)
+    patterned.update(building = False, ended = True)
+    summed = patterned["builds_dropped_summary"]
+    _eq("a dropped pattern summed apart", (summed["targets_failed_own"], summed["target_pattern_failures"], failures.run_pair(patterned)), (0, 1, (1, 0)))
+
     # An older build picked: the links row and the left pane, both click
     # targets, are its own (its results pages, its slowest), never the
     # newest's; no running actions of the newest's beside them.
@@ -3737,7 +3762,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("without it, what Bazel showed", slowest_title(_screen(ctx, [])), "Slowest seen")
 
     # The Tips tab: its count in the tab, the most urgent first, `s`
-    # silencing on this machine and back, a failed save said on its row.
+    # silencing for you and back, a failed save said on its row.
     # The fake store sets a silenced tip aside and gives it back once undone,
     # as the Tips feature does.
     calls = []
@@ -3766,7 +3791,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("Tips N in the tab bar", " Tips " in _visible(render(tipped, 100, 30)), True)
     on_key(tipped, "s", 10)
     _eq("s silences the chosen one", (calls, tips_count(tipped)), ([("disk-full", True)], 1))
-    _eq("it stays, saying so", "silenced on this machine · s to undo" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), True)
+    _eq("it stays, saying so", "silenced for you · s to undo" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), True)
     tipped["tip_selected"] = [i for i, (t, _) in enumerate(shown_tips(tipped)) if t["id"] == "disk-full"][0]
     on_key(tipped, "s", 10)
     _eq("s again undoes it", (calls[-1], tips_count(tipped)), (("disk-full", False), 2))
@@ -3775,6 +3800,13 @@ def _impl(ctx: TaskContext) -> int:
     on_key(tipped, "s", 10)
     _eq("a failed save says why and changes nothing", ("couldn't save to ~/.aspect/config.json: read-only file" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), tips_count(tipped)), (True, 2))
     _eq("no tips", _visible(tips_lines(_screen(ctx, []), 96)[0]), "No tips")
+    screen_lines = lambda cols: _visible(render(dict(tipped, tab = "tips"), cols, 30)).split("\n")
+    wide = [l for l in screen_lines(100) if l.lstrip("│ ").startswith("s silence for you")][0]
+    _eq("the footer, whole where it fits", "s silence for you · for everyone: aspect settings add --repo · aspect.build/go/cli-tips-silence" in wide, True)
+    at80 = [l for l in screen_lines(80) if l.lstrip("│ ").startswith("s silence for you")][0]
+    _eq("at 80 columns, the docs dropped, nothing cut", (at80.rstrip(" │\r").endswith("for everyone: aspect settings add --repo"), "aspect.build" in at80, "…" in at80), (True, False, False))
+    at40 = [l for l in screen_lines(40) if l.lstrip("│ ").startswith("s silence for you")][0]
+    _eq("at 40 columns, the key alone", (at40.rstrip(" │\r").endswith("s silence for you"), "everyone" in at40, "…" in at40), (True, False, False))
 
     # No progress row: the panes sit under the header whether or not Bazel
     # has counted, and the header says how far it is.
@@ -3795,7 +3827,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("zoomed, the count in the header", top(["[4 / 14] 1 action running"], zoom = True)[0].rstrip(" \r").endswith("4 of 14 actions done"), True)
 
     # Once a build ends nothing it last counted stays: not in the header,
-    # not in its folded row; only what ✔/✗ cannot say, from BuildFinished.
+    # not in its folded row; only what ✓/✗ cannot say, from BuildFinished.
     stale = _screen(ctx, ["x"], progress = ["[4 / 14] 1 action running"], task = "lint")
     fold_build(stale, 0)
     stale.update(building = False, ended = True, progress = [])
@@ -3820,11 +3852,11 @@ def _impl(ctx: TaskContext) -> int:
     _eq("on the bar only, its progress alone, not in the finished header", ("8,204" not in rows[0] and rows[0].rstrip(" \r").endswith("s"), rows[1].rstrip(" \r").endswith(" 8,204 actions")), (True, True))
 
     # A build that crashed without a result, or was interrupted, folds as
-    # not ok, saying so; only BuildFinished's SUCCESS folds as ✔, as a
+    # not ok, saying so; only BuildFinished's SUCCESS folds as ✓, as a
     # run's line marks it. In a cancelled run, the interrupted one reads
     # cancelled, as the run does, its ■ in `verdict.cancelled` as the
     # console's is.
-    for name, mark, said, cancelled in [(None, "✗", "ended without a result", False), ("INTERRUPTED", "✗", "interrupted", False), ("INTERRUPTED", "■", "cancelled", True), (None, "✗", "ended without a result", True), ("SUCCESS", "✔", "", False)]:
+    for name, mark, said, cancelled in [(None, "✗", "ended without a result", False), ("INTERRUPTED", "✗", "interrupted", False), ("INTERRUPTED", "■", "cancelled", True), (None, "✗", "ended without a result", True), ("SUCCESS", "✓", "", False)]:
         inv = {} if name == None else {"build_finished": struct(exit_code = struct(name = name, code = 0))}
         crashed = _screen(ctx, ["x"], inv = inv)
         fold_build(crashed, 0)

@@ -7,7 +7,7 @@ tests on `Arguments`.
 """
 
 load("./lifecycle.axl", "REPRO_FIX_ACCEPT", "REPRO_FIX_REJECT", "ReproFixCommand", "TaskUpdate", "repro_fix_replace", "testonly_dispatch", "testonly_suggest_fixes")
-load("./repro_commands.axl", "build_aspect_command", "build_bazel_command", "explicit_flags", "filter_by_flavor", "flavor_allows", "has_tools_bazel_wrapper", "is_vanilla_bazel_slug", "rehydrate_commands", "repro_prefix", "slug_flavor", "subdir_prefix")
+load("./repro_commands.axl", "build_aspect_command", "build_bazel_command", "explicit_flags", "filter_by_flavor", "flavor_allows", "has_tools_bazel_wrapper", "is_vanilla_bazel_slug", "rehydrate_commands", "repro_prefix", "slug_flavor", "subdir_prefix", "whole_run_commands")
 
 def _eq(label, got, want):
     if got != want:
@@ -256,6 +256,27 @@ def _test_wrapper_empty_file(_ctx):
     )
     _eq("empty file → False", has_tools_bazel_wrapper(fake), False)
 
+# whole_run_commands: the entries the combined Reproduce / Fix sections show
+
+def _test_whole_run_keeps_untargeted_records_in_order(_ctx):
+    run_a = ReproFixCommand(command = "aspect build -- //:a //:b", slug = "build-repro-aspect")
+    run_b = ReproFixCommand(command = "bazel build -- //:a //:b", slug = "build-repro-vanilla-bazel")
+    per_a = ReproFixCommand(command = "aspect build -- //:a", slug = "build-repro-aspect", target = "//:a")
+    per_b = ReproFixCommand(command = "aspect build -- //:b", slug = "build-repro-aspect", target = "//:b")
+    _eq("per-failure records dropped", whole_run_commands([run_a, per_a, run_b, per_b]), [run_a, run_b])
+
+def _test_whole_run_reads_decoded_dicts(_ctx):
+    run = {"command": "aspect build -- //:a", "slug": "build-repro-aspect"}
+    blank = {"command": "bazel build -- //:a", "slug": "build-repro-vanilla-bazel", "target": ""}
+    per = {"command": "aspect build -- //:a", "slug": "build-repro-aspect", "target": "//:a"}
+    _eq("per-failure dict dropped", whole_run_commands([run, per, blank]), [run, blank])
+
+def _test_whole_run_empty_inputs(_ctx):
+    _eq("None → []", whole_run_commands(None), [])
+    _eq("empty list → []", whole_run_commands([]), [])
+    only_per = ReproFixCommand(command = "aspect build -- //:a", slug = "build-repro-aspect", target = "//:a")
+    _eq("per-failure only → []", whole_run_commands([only_per]), [])
+
 # rehydrate_commands — JSON round-trip recovery for repro/fix lists
 
 def _test_rehydrate_dicts_become_records(_ctx):
@@ -318,7 +339,7 @@ def _test_rehydrate_defaults_missing_optional_fields(_ctx):
 
 def _test_rehydrate_preserves_hooked_flag(_ctx):
     """`_hooked = True` from a serialized state block must survive
-    rehydration so dispatch_task_update doesn't re-run user hooks on
+    rehydration so `phases.dispatch` doesn't re-run user hooks on
     already-hooked entries."""
     out = rehydrate_commands([{"command": "aspect lint", "slug": "lint-fix", "_hooked": True}])
     _eq("_hooked carried through", out[0]._hooked, True)
@@ -582,10 +603,10 @@ def _test_overflow_comments_never_carry_continuation(_ctx):
         if "# +" not in got:
             fail("%s: expected an overflow marker — test isn't exercising truncation:\n%s" % (label, got))
 
-# apply_repro_fix_hooks — user customization hook
+# `phases.suggest_fixes`: user customization hook
 
 def _fake_apply_ctx():
-    """Build a fake `ctx` with the fields `apply_repro_fix_hooks` reads —
+    """Build a fake `ctx` with the fields `phases.suggest_fixes` reads:
     just `ctx.task.kind` and `ctx.task.group`. Std/env are not touched."""
     return struct(task = struct(kind = "lint", group = ["aspect"]))
 
@@ -849,6 +870,33 @@ def _test_empty_lists_skip_chain(_ctx):
     )
     _eq("empty fix list skipped", seen, ["repro"])
 
+def _test_target_visible_to_hook(_ctx):
+    """Hooks read `info.target` to tell a per-failure entry from the
+    whole-run one with the same slug."""
+    data = {
+        "repro_commands": [
+            ReproFixCommand(command = "aspect build -- //:a //:b", slug = "build-repro-aspect"),
+            ReproFixCommand(command = "aspect build -- //:a", slug = "build-repro-aspect", target = "//:a"),
+        ],
+        "fix_commands": [],
+    }
+    seen = []
+
+    def drop_per_failure(ctx, info):
+        seen.append(info.target)
+        return REPRO_FIX_REJECT if info.target else REPRO_FIX_ACCEPT
+
+    testonly_suggest_fixes(
+        _fake_apply_ctx(),
+        _fake_lifecycle([drop_per_failure]),
+        data,
+        kind = "bazel_results",
+        status = "failed",
+        exit_code = 1,
+    )
+    _eq("hook saw each entry's target", seen, ["", "//:a"])
+    _eq("per-failure entry dropped", [c.command for c in data["repro_commands"]], ["aspect build -- //:a //:b"])
+
 def _test_slug_visible_to_hook(_ctx):
     """Hooks read `info.slug` to scope by suggestion type without
     parsing the command string."""
@@ -953,11 +1001,11 @@ def _test_repro_fix_replace_factory(_ctx):
     _eq("both: command set", v3.command, "x")
     _eq("both: description set", v3.description, "y")
 
-# Idempotence — apply_repro_fix_hooks is safe to call repeatedly
+# Idempotence: `phases.suggest_fixes` is safe to call repeatedly
 
 def _test_post_hook_entries_carry_hooked_flag(_ctx):
-    """After `apply_repro_fix_hooks` runs, surviving entries have
-    `_hooked = True` so re-calls (e.g. from `dispatch_task_update`)
+    """After `phases.suggest_fixes` runs, surviving entries have
+    `_hooked = True` so re-calls (e.g. from `phases.dispatch`)
     short-circuit."""
     data = _seed_data()
     testonly_suggest_fixes(
@@ -974,7 +1022,7 @@ def _test_post_hook_entries_carry_hooked_flag(_ctx):
         _eq("fix entry marked hooked", entry._hooked, True)
 
 def _test_second_apply_skips_already_hooked(_ctx):
-    """A second `apply_repro_fix_hooks` call doesn't re-run the chain
+    """A second `phases.suggest_fixes` call doesn't re-run the chain
     on entries already marked `_hooked`."""
     data = _seed_data()
     call_count = [0]
@@ -991,7 +1039,7 @@ def _test_second_apply_skips_already_hooked(_ctx):
     _eq("second pass invoked hook zero additional times", call_count[0], first)
 
 def _test_mixed_new_and_hooked_entries(_ctx):
-    """If a producer appends new entries after a prior `apply_repro_fix_hooks`
+    """If a producer appends new entries after a prior `phases.suggest_fixes`
     pass, the next pass hooks only the new entries."""
     data = _seed_data()
     seen = []
@@ -1015,10 +1063,10 @@ def _test_mixed_new_and_hooked_entries(_ctx):
     _eq("second pass saw only the new entry", seen[len(seen_first):], ["added-later"])
     _eq("new entry now marked hooked", data["repro_commands"][-1]._hooked, True)
 
-# dispatch_task_update — framework choke point
+# `phases.dispatch`: framework choke point
 
 def _test_dispatch_hooks_then_fans_out(_ctx):
-    """`dispatch_task_update` runs un-hooked repro/fix entries through
+    """`phases.dispatch` runs un-hooked repro/fix entries through
     `lifecycle.repro_fix_suggestion` then invokes every `task_update`
     handler exactly once. Surfaces never see an un-hooked entry."""
     data = {
@@ -1048,7 +1096,7 @@ def _test_dispatch_hooks_then_fans_out(_ctx):
     _eq("entry marked hooked", data["repro_commands"][0]._hooked, True)
 
 def _test_dispatch_idempotent_across_emits(_ctx):
-    """Two `dispatch_task_update` calls in a row only run the user hook
+    """Two `phases.dispatch` calls in a row only run the user hook
     on each entry once."""
     data = {
         "repro_commands": [ReproFixCommand(command = "x", slug = "lint-repro")],
@@ -1227,6 +1275,9 @@ _UNIT_TESTS = [
     _test_wrapper_oversized_file_skipped,
     _test_wrapper_no_bazel_root,
     _test_wrapper_empty_file,
+    _test_whole_run_keeps_untargeted_records_in_order,
+    _test_whole_run_reads_decoded_dicts,
+    _test_whole_run_empty_inputs,
     _test_rehydrate_dicts_become_records,
     _test_rehydrate_passthrough_records,
     _test_rehydrate_mixed_dicts_and_records,
@@ -1262,6 +1313,7 @@ _UNIT_TESTS = [
     _test_chain_short_circuits_on_reject,
     _test_info_exposes_typed_fields,
     _test_empty_lists_skip_chain,
+    _test_target_visible_to_hook,
     _test_slug_visible_to_hook,
     _test_slug_preserved_through_replace,
     _test_slug_visible_after_replace_in_chain,

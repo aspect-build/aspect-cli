@@ -68,7 +68,7 @@ Tasks own the *flow* (which Bazel command runs when, what extra processing happe
 
 `Phases` (defined in [`private/lib/lifecycle.axl`](private/lib/lifecycle.axl)) has a **single** slot, **`task_update(ctx, TaskUpdate)`**, fired zero or more times during the task. The *first* and *last* updates carry extra meaning, so one hook covers the whole lifecycle:
 
-- **First update → init.** A handler's first `task_update` is its cue to initialize: authenticate, create the GitHub check run / first BK annotation, and read `update.subject` for the rendered title. `ph.setup` (see below) emits this first update (the `🔧 Setup` phase mark) at the very start of every task, so init always lands inside the Setup phase. Each handler guards init with a private `_state["_initialized"]` flag.
+- **First update → init.** A handler's first `task_update` is its cue to initialize: authenticate, create the GitHub check run / first BK annotation, and read `update.subject` for the rendered title. `ph.setup` (see below) emits this first update (the `🔧 Setup` phase mark) at the very start of every task, so init always lands inside the Setup phase. Each handler guards init with a private `_state["_initialized"]` flag. The built-in surfaces register through `on_first_update`, which runs their host checks (repository, PR, `buildkite-agent`) at that first update too, so a task that reports nothing, such as `aspect settings get`, sets none of them up.
 
 - **Middle updates → progress.** Tasks emit running updates as they make progress (lint emits one per SARIF report; build/test emit on every BES event that updates the failure / test-summary state). The per-surface throttle in `private/lib/check_dispatch` collapses chatty updates.
 
@@ -109,6 +109,8 @@ for event in events:                             # `None` on a quiet tick_ms tic
             ph.update("running", …)              # streamed metadata + targets
 bazel_exec_log.close(ctx, xl)                    # the rest of the log; before wait()
 build_status = build.wait()
+for sink in bes_sinks: sink.wait()               # the CLI-streamed BES uploads
+data["sink_invocation_id"] = last_sink_invocation_id(build)  # the last run Bazel made
 dispatch_bazel_build_end(ctx, bazel_trait, exit_code_of(build_status))  # ArtifactUpload uploads
 ... task-specific work (run formatter, parse SARIF, etc.) ...
 ph.update("passed" | "failed", …, final = True)  # terminal, returns the TaskConclusion
@@ -121,7 +123,7 @@ return <TaskConclusion>
 
 `Phases` has a second slot, `repro_fix_suggestion`, that lets a user `config.axl` accept, reject, or modify the `aspect …` / `bazel …` repro and fix commands tasks emit at terminal-emit time. Common uses: rewrite `aspect …` to an internal wrapper command, strip flags the user wants kept private, suppress fix suggestions deemed unsafe in their CI environment.
 
-Built-in tasks populate `data["repro_commands"]` / `data["fix_commands"]` with `ReproFixCommand` records (defined in [`private/lib/lifecycle.axl`](private/lib/lifecycle.axl)). The framework runs every registered handler over un-hooked entries on each surface emit via `dispatch_task_update`, so no downstream consumer — CLI printer, GHSC check-run body, BK annotation, GitHub PR-comment rollup — ever sees an un-hooked entry. The `_hooked` flag on each record guarantees the hook chain runs at most once per entry, so producers and surfaces can emit freely.
+Built-in tasks populate `data["repro_commands"]` / `data["fix_commands"]` with `ReproFixCommand` records (defined in [`private/lib/lifecycle.axl`](private/lib/lifecycle.axl)). The framework runs every registered handler over un-hooked entries on each surface emit via `phases.dispatch`, so no downstream consumer — CLI printer, GHSC check-run body, BK annotation, GitHub PR-comment rollup — ever sees an un-hooked entry. The `_hooked` flag on each record guarantees the hook chain runs at most once per entry, so producers and surfaces can emit freely.
 
 Hook signature:
 
@@ -129,7 +131,7 @@ Hook signature:
 def my_hook(ctx: TaskContext, info: ReproFixInfo) -> ReproFixSuggestion:
     # info carries typed task metadata + per-suggestion fields:
     #   info.command, info.description, info.slug,
-    #   info.task_name, info.command_kind, ...
+    #   info.target, info.task_kind, info.command_kind, ...
     # See private/lib/lifecycle.axl.
 
     return REPRO_FIX_ACCEPT                                            # keep as-is
@@ -139,7 +141,7 @@ def my_hook(ctx: TaskContext, info: ReproFixInfo) -> ReproFixSuggestion:
     return repro_fix_replace(command = ..., description = ...)         # rewrite both
 ```
 
-On `repro_fix_replace`, omitting `command` or `description` keeps the prior value, so hooks only need to set the fields they actually want to change. Scope decisions by `info.slug` (stable, kebab-case identifier per producer) rather than parsing the command string — see the catalogue in `apply_repro_fix_hooks`'s docstring. Replace verdicts inherit the prior slug automatically; suggestion identity stays stable across rewrites.
+On `repro_fix_replace`, omitting `command` or `description` keeps the prior value, so hooks only need to set the fields they actually want to change. Scope decisions by `info.slug` (stable, kebab-case identifier per producer) rather than parsing the command string — see the catalogue in the docstring of `phases.suggest_fixes` (`_suggest_fixes` in `private/lib/lifecycle.axl`). Replace verdicts inherit the prior slug automatically; suggestion identity stays stable across rewrites.
 
 Register from `config.axl`:
 
@@ -161,7 +163,7 @@ def _reject_dropped_slugs(ctx: TaskContext, info: ReproFixInfo) -> ReproFixSugge
     return REPRO_FIX_ACCEPT
 
 def _rewrite_aspect_for_lint(ctx: TaskContext, info: ReproFixInfo) -> ReproFixSuggestion:
-    if info.task_name != "lint":
+    if info.task_kind != "lint":
         return REPRO_FIX_ACCEPT
     return repro_fix_replace(
         command = info.command.replace("aspect ", "mywrapper "),
@@ -175,7 +177,7 @@ def config(ctx: ConfigContext):
 
 Multiple handlers chain in registration order — handler N sees handler N-1's post-verdict values on `info.command` / `info.description`. A `REPRO_FIX_REJECT` short-circuits the chain for that entry.
 
-`ReproFixInfo` (defined in [`private/lib/lifecycle.axl`](private/lib/lifecycle.axl)) carries typed common-case fields — `task_path`, `task_name`, `task_group`, `kind`, `command_kind`, `command`, `description`, `slug`, `status`, `exit_code`, `bazel_subcommand`, `targets`, `failed_targets` — plus an open-ended `extras` dict each task stamps with kind-specific keys, and a `data` escape hatch with the full task data dict. Prefer typed fields and `extras`; `data` is unstable across releases.
+`ReproFixInfo` (defined in [`private/lib/lifecycle.axl`](private/lib/lifecycle.axl)) carries typed common-case fields — `task_path`, `task_kind`, `task_group`, `kind`, `command_kind`, `command`, `description`, `slug`, `target`, `status`, `exit_code`, `bazel_subcommand`, `targets`, `failed_targets` — plus an open-ended `extras` dict each task stamps with kind-specific keys, and a `data` escape hatch with the full task data dict. Prefer typed fields and `extras`; `data` is unstable across releases.
 
 ---
 
@@ -183,7 +185,7 @@ Multiple handlers chain in registration order — handler N sees handler N-1's p
 
 | Trait                        | Defined in                                                                | Slots                                                                                                       | Status / Purpose |
 |------------------------------|---------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------|------------------|
-| **`BazelTrait`**             | [bazel/trait.axl](bazel/trait.axl)                                        | `build_start`, `build_event`, `exec_log_event`, `build_end`, `build_retry`, `bazel_attempt_end`, `build_event_sinks`, `keep_action_logs`, `keep_test_logs`, `task_flags`, `rc_flags`, `flags`, `startup_flags`, `base_flags`, `injected_flag_filters`, `extra_flags`, `extra_build_flags`, `extra_test_flags`, `extra_query_flags`, `extra_info_flags`, `extra_startup_flags`, `bes_backends`, `bes_runner_backends`, `bes_results_sources`, `execution_log_sinks`, `output_stages`, `output_display`, `output_progress`, `output_intercept`, `output_start`, `output_frame`, `output_end` | ✅ Clean. Shape every Bazel invocation in the task: extra flags, BES sinks, per-event hooks, console stages, build-end cleanup. All fields are callables / hook lists / declarative config the task reads. `exec_log_event` is a hook list a task does not iterate itself (see [Execution log hooks](#execution-log-hooks)); the runtime calls `output_intercept`, `output_frame` and `output_end` itself, for every `ctx.bazel.build`/`test` of the task (`bazel/console.axl`'s "Held lines and frames"). |
+| **`BazelTrait`**             | [bazel/trait.axl](bazel/trait.axl)                                        | `build_start`, `build_event`, `exec_log_event`, `build_end`, `build_retry`, `bazel_attempt_end`, `build_event_sinks`, `keep_action_logs`, `keep_test_logs`, `task_flags`, `rc_flags`, `flags`, `startup_flags`, `base_flags`, `injected_flag_filters`, `extra_flags`, `extra_build_flags`, `extra_test_flags`, `extra_query_flags`, `extra_info_flags`, `extra_startup_flags`, `bes_backends`, `bes_runner_backends`, `bes_results_sources`, `execution_log_sinks`, `output_stages`, `output_display`, `output_progress`, `output_intercept`, `output_start`, `output_frame`, `output_end` | ✅ Clean. Shape every Bazel invocation in the task: extra flags, BES sinks, per-event hooks, console stages, build-end cleanup. All fields are callables / hook lists / declarative config the task reads. `exec_log_event` is a hook list a task does not iterate itself (see [Execution log hooks](#execution-log-hooks)); the runtime calls `output_intercept`, `output_frame` and `output_end` itself, for every `ctx.bazel.build`/`test`/`run`/`run_all` of the task (`bazel/console.axl`'s "Held lines and frames"). |
 | **`HealthCheckTrait`**       | [private/lib/health_check.axl](private/lib/health_check.axl)                              | `health_check`                                                                                              | ✅ Clean. Hook lists only. |
 | **`Phases`**     | [private/lib/lifecycle.axl](private/lib/lifecycle.axl)                                    | `task_update`, `status_surface_update`, `repro_fix_suggestion`                                                                       | ✅ Clean. Hook lists only. `task_update` drives status surfaces (first update inits, `final=True` concludes — see lifecycle section above). `repro_fix_suggestion` lets a user `config.axl` accept / reject / modify repro & fix command suggestions — see [Customizing repro & fix suggestions](#customizing-repro--fix-suggestions). |
 | **`DeliveryTrait`**          | [delivery.axl](delivery.axl)                                              | `delivery_start`, `delivery_target`, `delivery_end`, `delivery_manifest`, `render_manifest_file`, `upload_manifest`, `create_scheduler`, `skip_policy` | ✅ Clean. Hook callables only. |
@@ -533,18 +535,16 @@ def init_data():
     return r
 ```
 
-…and append `SHARED_DETAILS_BODY_TEMPLATE` (exported from `bazel_results.axl`) to their `_DETAILS_TEMPLATE`:
+…and their `details` template, in each preset (`full`'s in `template_preset_full.axl`), appends `SHARED_DETAILS_BODY_TEMPLATE` to its task-specific top section:
 
 ```python
-load("./bazel_results.axl", "SHARED_DETAILS_BODY_TEMPLATE", "build_details_data")
-
-_DETAILS_TEMPLATE = """{% if no_files_to_format %}
+_FORMAT_DETAILS = """{% if no_files_to_format %}
 ... task-specific top section ...
 {% endif %}
-""" + SHARED_DETAILS_BODY_TEMPLATE
+""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
 ```
 
-Result: every task — even gazelle and format — renders the same `### Bazel targets` / `### Bazel details` body sections at the bottom. Adding a sub-block under `### Bazel details` in `bazel_results` automatically appears across every task type with no per-kind change.
+Result: under `full`, every task, even gazelle and format, renders the same `### Bazel targets` / `### Bazel details` body sections at the bottom. Adding a sub-block under `### Bazel details` in `SHARED_DETAILS_BODY_TEMPLATE` automatically appears across every task type with no per-kind change.
 
 ### Results dict shape
 
@@ -568,6 +568,10 @@ data = {
   │                                    # it exited; names a failed     │
   │                                    # run's cause                   │
   │                                    # (`_EXIT_CODE_LABELS`)         │
+  │ "console_failures":          None, # the console's failures        │
+  │                                    # (`last_build_failures`), set  │
+  │                                    # as the task concludes; the    │
+  │                                    # surfaces' failure lists       │
   └────────────────────────────────────────────────────────────────────┘
 
   ┌─ Bazel state (BES-derived) ────────────────────────────────────────┐
@@ -680,7 +684,7 @@ Plus task-level sections at the top (primary task data, Artifacts, Task timing) 
 load("./private/lib/check_dispatch.axl",
     "RENDERERS",          # kind → struct(init, render)
     "renderer_for_kind",
-    "kind_for_task",      # task_name → kind for the initial pre-update render
+    "kind_for_task",      # task_kind → kind for the initial pre-update render
     "to_display_name",
     "make_render_ctx",    # build the render_ctx dict from feature state
     "apply_artifact_links",  # copy artifacts.by_kind/by_label onto links
@@ -698,11 +702,11 @@ The `· `-separated rows above the **Last update** line (the same data on GH che
 |-----|--------------------------|-----------------------------------------------------------------------------------------------------------------|
 | 1   | **What & when?**         | status icon + label · `📅` ISO date · `⏱` elapsed with phase breakdown                                          |
 | 2   | **Who & what tools?**    | `👤` user · `🖥` build host · `💎` aspect-cli version                                                           |
-| 3   | **Where did the code come from?** | `🐙`/`🦊`/`🦝` repo · `🔀` PR · `⎇` branch · `✏️` commit · `🤖` trigger                                  |
+| 3   | **Where did the code come from?** | `:octocat:`/`🦊`/`🪣` repo · `🔀` PR · `⎇` branch · `✏️` commit · `🏃` trigger                                  |
 | 4   | **What did bazel do?**   | `📦` targets · `⚡` actions executed/cached · `🧪` tests run/cached · `🔧` bazel cmd · `🎯` CPU · `⚙️` config   |
-| 5   | **Where did it run?**    | `🚀` Workflows runner version · `☁️` cloud · `📍` AZ · `💠` instance type · `🆔` instance ID                    |
+| 5   | **Where did it run?**    | `🚀` Workflows runner version · `☁️` cloud · `📍` AZ · `💠` instance type · `🤖` instance ID                    |
 | 6   | **Project taxonomy**     | `🔗` custom links · `🏷` tags                                                                                    |
-| 7   | **Where to dig deeper?** | `✨` Aspect Workflows record · `🐙`/`🐝` CI host (Actions / Buildkite / GitLab / Circle)                        |
+| 7   | **Where to dig deeper?** | `✨` Aspect Workflows record · `🐙`/`🏗`/`🦊`/`⭕` CI host (Actions / Buildkite / GitLab / Circle)                        |
 
 Why the split is shaped this way:
 
@@ -785,7 +789,7 @@ Every decoded consumer belongs before `build.wait()`, which releases each one an
 
 **A hook cannot slow Bazel down.** In production Bazel writes `--execution_log_compact_file` as a regular file and the CLI tails it, so a slow consumer parks the CLI's reader thread, not Bazel. The cost of an expensive hook is paid at the end of the build, in `close` and the `join()` inside `wait()`, never as a stalled action graph. A fully cached build logs nothing at all — Bazel does not record actions it did not run, and local action-cache hits are not logged either.
 
-**Draining is a safe point.** `close` blocks, but through the run's cancellation state, so a cancelled run ends the iteration instead of parking in it. That matters because `close` sits immediately before `build.wait()`, the task's one other cancellation-aware wait: the log's end-of-stream signal is the Bazel *daemon* closing the file, which an interrupted invocation need not make happen promptly.
+**Draining is a safe point.** `close` blocks, but through the run's cancellation state, so once the body is forced the iteration ends instead of parking in it. That matters because `close` sits immediately before `build.wait()`, the task's one other cancellation-aware wait: the log's end-of-stream signal is the Bazel *daemon* closing the file, which an interrupted invocation need not make happen promptly.
 
 ### URL publication API
 
@@ -838,7 +842,7 @@ The check-run / annotation features consume artifact URLs via the wrapper's deri
 The flow of a task that drives one Bazel invocation itself, condensed from [`warming.axl`](warming.axl). `build`, `test` and `run` get steps 3-6 from the `bazel_invocation.build(ctx)` handle ([bazel/invocation.axl](bazel/invocation.axl)) instead; `delivery.axl` repeats them once per phase.
 
 ```python
-load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/lifecycle.axl", "phases")
@@ -912,6 +916,10 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     for sink in bes_sinks:
         sink.wait()
     summarize_bes_upload(ctx, bes_sinks)
+
+    # The result is on the last run Bazel made of the build: it runs it again
+    # in the same invocation when a remote cache eviction failed it.
+    data["sink_invocation_id"] = last_sink_invocation_id(build)
     exit_code = exit_code_of(build_status)
     dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code)
     dispatch_bazel_build_end(ctx, bazel_trait, exit_code)  # ArtifactUpload uploads
@@ -968,7 +976,7 @@ If your task's data shape doesn't fit any existing kind:
                            templates = None, metadata_keys = None):
        return {"title": ..., "summary": ..., "text": ...}
    ```
-2. Append `bazel_results.SHARED_DETAILS_BODY_TEMPLATE` to your `_DETAILS_TEMPLATE` so the rendered body has the same Targets / Build Metrics / Invocation / etc. tail as every other task.
+2. Give every preset a `details` for the new renderer, under its key: `full`'s in `private/lib/template_preset_full.axl` (ending in `REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE`, so the rendered body has the same Targets / Build Metrics / Invocation / etc. tail as every other task) and `default`'s in `template_preset_default.axl`. The registry fails at load while a preset lacks one. The renderer draws them through `bazel_results.renderer_templates(templates, "<kind>_results")`.
 3. In `private/lib/check_dispatch.axl`, add an entry to `RENDERERS` and (if your task name should resolve to this kind for the *initial* pre-update render) to `_TASK_KIND_DEFAULTS`.
 4. Add a snapshot test at `private/lib/<kind>_results_test.axl` mirroring the existing ones.
 5. Register the snapshot test as a task in `.aspect/config.axl` so `aspect dev test-<kind>-template-snapshots` runs it.
@@ -996,7 +1004,7 @@ The TUI is the internal task `__tui` ([private/task/tui.axl](private/task/tui.ax
 
 Every run the TUI shows is a child. The child reports over a pipe of its own (fd 3), named by `ASPECT_BRIDGE`; `ctx.std.bridge` is set only in such a child, and the internal `Bridge` feature ([private/feature/bridge.axl](private/feature/bridge.axl)) sends one JSON object a line through `bridge.send`, which also keeps it in the run's `ui.jsonl`; the runtime stamps each with when it was sent (`ms` since the child took its bridge, and on the first, the `task` and the `exit`, `epoch_ms`, the wall clock then; the `exit` of a run that handed over to a program with `exec()` is timed when the program ended), and its lines carry when each ended (`times`, runs of `[ms, count]`), which time the builds and the Output's lines. Its docstring lists the messages. A run reopened from the list goes through the same `take_message` and `finish_run` as it did live, so a field added to the run view comes from a message, never from the TUI's own process.
 
-Tests: `aspect dev test-tui` (the run view, golden frames in `crates/aspect-cli/tests/testdata/tui`), `test-tui-actions`, `test-tui-runs` (the runs list, the bridge's messages, a run read back equal to it live), `test-tui-prompt`; and `cargo test -p aspect-cli --test tui` on a pseudo-terminal.
+Tests: `aspect dev test-tui` (the run view, golden frames in `crates/aspect-cli/tests/testdata/tui`), `test-tui-actions`, `test-tui-runs` (the runs list, the bridge's messages, a run read back equal to it live), `test-tui-prompt`, `test-theme-marks` (a theme's marks at every line of the TUI and the failure summary that marks a verdict, under a theme the suite pins), `test-theme-marks-agent` (the built-in marks under the `agent` layout, whatever the theme); and `cargo test -p aspect-cli --test tui` on a pseudo-terminal.
 
 ## Testing
 
@@ -1039,7 +1047,7 @@ When writing a new task, feature, or library, sanity-check:
 **Task lifecycle / BES streaming**
 
 - [ ] If the task iterates BES events, create the iterator handle with `bazel.build_events.iterator(tick_ms = …)` *before* calling `ctx.bazel.build(...)`, and include it in the `build_events=[...]` list. The runtime subscribes it pre-spawn; the race is closed by construction. Omitting `tick_ms` makes the drain loop block in `recv()` and stop answering signals whenever BES goes quiet.
-- [ ] Capture `data["sink_invocation_id"] = build.sink_invocation_id` after `ctx.bazel.build` returns, then emit a running `task_update` so the Aspect Workflows link surfaces live.
+- [ ] Capture `data["sink_invocation_id"] = build.sink_invocation_id` after `ctx.bazel.build` returns, then emit a running `task_update` so the Aspect Workflows link surfaces live. After every sink's `wait()`, set it again to `last_sink_invocation_id(build)` (`bazel/build_events.axl`): when Bazel retried the build within the invocation after a remote cache eviction, the result is on the last run's page.
 - [ ] Call `ph.setup(subject, kind, ...)` on a `phases.new(ctx, data)` handle as the FIRST thing in `_impl`. It emits the Setup phase mark (the first `task_update`, which inits the status surfaces and renders their first body from `kind` + `data`), resolves Bazel flags, and runs `health_check` (a failed check concludes the surface and fails the task).
 - [ ] Iterate `bazel_trait.build_start` / `build_event` / `build_end` so features fire (BK section markers, artifact upload).
 - [ ] No `traits = [...]` in the `task(...)` call (`task()` rejects it); `ctx.traits[T]` works for any trait. Add the task to the definition comment of each trait whose hooks it fires.

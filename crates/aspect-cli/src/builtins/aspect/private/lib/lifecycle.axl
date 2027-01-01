@@ -13,7 +13,9 @@ read from `ctx.traits`. See `phases.new`.
 The `Phases` trait has two hooks: `task_update` (every structured update
 during a task) and `repro_fix_suggestion` (per surface emit, so a user's
 `config.axl` can accept/reject/modify each repro/fix suggestion). See
-`ph.suggest_fixes` / `ph.dispatch`.
+`ph.suggest_fixes` / `ph.dispatch`. A status surface registers its
+`task_update` handler through `on_first_update`, so it sets up only for a
+task that reports.
 
 `ph.update(status, progress, ...)` both prints the progress to stderr through
 the console's `phase` / `progress` slot (`▹ <progress>` in the `full` layout;
@@ -158,8 +160,10 @@ Phase = record(
     # progress text when empty.
     description = field(str, default = ""),
 
-    # Emoji prefixed onto the phase label by the `emoji` layout. Empty →
-    # `:aspect:` on its BK section headers, no icon elsewhere.
+    # Emoji the `emoji` layout shows after the `▸` of the phase's heading
+    # and group title, and in the verdict's breakdown, as `full` does, and
+    # `compact`'s log group titles, under a theme with `show_icons`; a
+    # theme's `phase.<name>` icon replaces it. Empty → no icon.
     emoji = field(str, default = ""),
 
     # Display-label override; wins over titlecase(name) when non-empty.
@@ -237,6 +241,10 @@ ReproFixInfo = record(
     command = field(str),
     description = field(str),
     slug = field(str),
+    # The failing label a per-failure entry reproduces, one of
+    # `failed_targets`, or "" for a whole-run entry (`ReproFixCommand.target`).
+    # `targets` below holds the user's patterns instead.
+    target = field(str, default = ""),
 
     # Status the task is about to emit (`running`/`failing` mid-task,
     # terminal otherwise). Hooks fire on every emit.
@@ -409,7 +417,7 @@ def _threaded(ctx, update: StatusSurfaceUpdate, decision: StatusSurfaceDecision)
         if decision.style in (_SURFACE_STYLES.get(update.surface) or []):
             style = decision.style
         else:
-            _refuse(ctx, update, "returned style %r, which %s can't express — keeping %r" %
+            _refuse(ctx, update, "returned style %r, which %s can't express; keeping %r" %
                                  (decision.style, update.surface, update.style))
     return StatusSurfaceUpdate(
         surface = update.surface,
@@ -459,7 +467,7 @@ def apply_status_surface_hooks(ctx, lifecycle, update: StatusSurfaceUpdate) -> S
         # the task: the build itself is fine, only the reporting hook is wrong.
         # One broken handler doesn't silence the rest, so skip just this verdict.
         if decision == None:
-            _refuse(ctx, update, "returned None — return SURFACE_PUBLISH to leave the write unchanged (unlike task_update, these handlers must return a verdict)")
+            _refuse(ctx, update, "returned None; return SURFACE_PUBLISH to leave the write unchanged (unlike task_update, these handlers must return a verdict)")
             continue
 
         if decision.action == StatusSurfaceAction("remove"):
@@ -469,7 +477,7 @@ def apply_status_surface_hooks(ctx, lifecycle, update: StatusSurfaceUpdate) -> S
             # scoped to this surface) still get their say.
             if _SURFACE_CAN_REMOVE.get(update.surface):
                 return decision
-            _refuse(ctx, update, "asked to remove the %s artifact, which that surface can't retract — publishing instead" % update.surface)
+            _refuse(ctx, update, "asked to remove the %s artifact, which that surface can't retract; publishing instead" % update.surface)
             continue
 
         update = _threaded(ctx, update, decision)
@@ -543,6 +551,26 @@ Phases = trait(
     status_surface_update = attr(list[typing.Callable[[TaskContext, StatusSurfaceUpdate], StatusSurfaceDecision]], default = []),
 )
 
+def on_first_update(setup):
+    """A `Phases.task_update` handler that calls `setup()` on the task's first
+    update, then passes that update and every later one to the handler
+    `setup` returns, or drops them all when it returns None.
+
+    Every task runs every enabled feature, but only a task that drives a
+    `phases.new` handle reports to status surfaces. A surface registers its
+    setup this way so its host checks, notices and probes run only for such
+    a task, never for one like `aspect settings get`."""
+    state = {}
+
+    def _handler(ctx, update):
+        if "handler" not in state:
+            state["handler"] = setup()
+        handler = state["handler"]
+        if handler != None:
+            handler(ctx, update)
+
+    return _handler
+
 # Lives next to `phases.update` so every surface emit routes through
 # `phases.dispatch`, which runs un-hooked repro/fix entries through the user
 # hook chain first. Idempotent via the `_hooked` flag.
@@ -593,8 +621,8 @@ def _suggest_fixes(
     (rerunning via `bazel build`, since `bazel test` on a non-test target errors).
     Each bazel slug recurs once per failing target as a PER-FAILURE entry (same
     slug, `target` set to the label) alongside the whole-run entry
-    (`target == ""`); a hook scoping by slug catches both, and can read `target`
-    to distinguish. Every "vanilla bazel for non-Aspect-CLI users" slug ends in
+    (`target == ""`); a hook scoping by slug catches both, and can read
+    `info.target` to tell them apart. Every "vanilla bazel for non-Aspect-CLI users" slug ends in
     `-vanilla-bazel`, so a hook can suffix-match across all producers.
 
     Args:
@@ -662,6 +690,7 @@ def _apply_chain(ctx, info_base, command_kind, entry, handlers):
             command = command,
             description = description,
             slug = slug,
+            target = entry.target,
             **info_base
         )
         verdict = handler(ctx, info)
@@ -828,13 +857,17 @@ def _open_setup_group(ctx: TaskContext) -> None:
         _open_phase_group(ctx, _SETUP_PHASE_RECORD, _SETUP_PROGRESS)
 
 def _phase_line_context(ctx: TaskContext, phase: Phase) -> dict:
-    """The `title`, `emoji`, `highlight_style` and `highlight_reset` keys of a
-    `phase` or `progress` render for `phase`; `highlight_reset` is empty when
-    there is no highlight to close. Color follows `ctx.std.io.stderr.color`,
-    the same decision as the runtime's header and verdict, since all of them
-    print to stderr."""
+    """The `name`, `retry_of`, `title`, `emoji`, `highlight_style` and
+    `highlight_reset` keys of a `phase` or `progress` render for `phase`;
+    the console draws the theme's `phase.<name>` icon, else its
+    `phase.<retry_of>` one, in place of `emoji` when it has one, and
+    `highlight_reset` is empty when there is no highlight to close. Color
+    follows `ctx.std.io.stderr.color`, the same decision as the runtime's
+    header and verdict, since all of them print to stderr."""
     highlight = ansi.code(ansi.HIGHLIGHT, ctx.std.io.stderr.color)
     return {
+        "name": phase.name,
+        "retry_of": phase.retry_of,
         "title": phase.display_name or _titlecase_phase(phase.name),
         "emoji": phase.emoji,
         "highlight_style": highlight,
@@ -925,6 +958,7 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
             description = phase.description or progress_styles.body,
             emoji = phase.emoji,
             display_name = phase.display_name,
+            retry_of = phase.retry_of,
         )
         if phase.name != prev_phase:
             grouped = _open_phase_group(ctx, phase, progress_styles)

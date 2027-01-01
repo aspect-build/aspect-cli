@@ -1,0 +1,23 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "aspect-home",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = [
+        "//crates/aspect-launcher:__pkg__",
+        "//crates/axl-runtime:__pkg__",
+    ],
+    deps = [
+        "@crates//dirs",
+        "@crates//libc",
+    ],
+)
+
+rust_test(
+    name = "test",
+    size = "small",
+    crate = ":aspect-home",
+    deps = [
+        "@crates//tempfile",
+    ],
+)

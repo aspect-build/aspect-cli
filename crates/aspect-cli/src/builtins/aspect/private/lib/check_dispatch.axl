@@ -13,9 +13,9 @@ Split here, not in the features:
   renderer_for_kind(kind)
   kind_for_task(task_kind)   Initial kind to use before the first
                              task_update has fired.
-  resolve_templates(templates, task_kind, base = None)
-                             Narrow layered template overrides to the flat
-                             dict the renderers accept.
+  resolve_templates(templates, task_kind, base = None, renderer_kind = "")
+                             Narrow a preset and a config's templates to the
+                             flat dict the renderers accept.
   snippet_budget_for(surface)
                              Per-surface inline log-snippet budget.
   to_display_name(name)      snake_case → CamelCase task display name.
@@ -69,12 +69,15 @@ load(
 
 # Dispatch table: `task_update.kind` → struct(init, render). Adding a
 # new kind: implement `init_data()` + `render_check_output()` in a
-# sibling `lib/<kind>_results.axl`, register here, and add the
-# task-name → kind mapping in `_TASK_KIND_DEFAULTS`.
+# sibling `lib/<kind>_results.axl`, register here, add the
+# task-name → kind mapping in `_TASK_KIND_DEFAULTS`, and give every preset a
+# `details` for it (`template_preset_full.axl`, `template_preset_default.axl`),
+# which the registry checks at load.
 #
 # render() signature is shared across kinds:
 #   ctx, results, status, render_ctx, links, templates = None, metadata_keys = None
-# Returns {title, summary, text}.
+# Returns {title, summary, text}. The renderers own no templates: they draw
+# `templates`, which every feature resolves against a complete preset.
 RENDERERS = {
     "bazel_results": struct(
         init = bazel_init_data,
@@ -182,11 +185,11 @@ def resolve_templates(templates, task_kind, base = None, renderer_kind = ""):
     template is written against one renderer's data keys, so the renderer is what
     it is really keyed to; but only the task kind can name one task among several
     that share a renderer. Keying on the task kind alone silently misses every
-    task whose kind is not one of the built-in seven — a `format.alias` such as
-    `buildifier`, or any custom task — leaving it on the built-in body.
+    task whose kind is not one of the built-in seven (a `format.alias` such as
+    `buildifier`, or any custom task), leaving it on `full`'s details.
 
-    `base` is an optional lower-precedence layer — the templates contributed by
-    the selected preset — which `templates` overrides.
+    `base` is an optional lower-precedence layer, the templates of the
+    selected preset, which `templates` overrides.
     Resolving the layers in order rather than merging them first is what keeps
     the levels of precedence distinct:
 
@@ -197,8 +200,7 @@ def resolve_templates(templates, task_kind, base = None, renderer_kind = ""):
     would outrank an explicit flat key in `templates`, letting a preset beat the
     config that selected it.
 
-    Returns None when nothing applies, matching what the renderers treat as
-    "use the built-ins".
+    Returns None when nothing applies, which the renderers draw as `full`.
     """
     resolved = {}
     for (label, layer) in [("template preset", base), ("templates", templates)]:

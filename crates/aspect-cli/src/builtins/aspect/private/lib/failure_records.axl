@@ -17,9 +17,10 @@ _MAX_LOG_BYTES = 1024 * 1024
 # not.
 _FAILED_TEST_STATUSES = ["failed", "timeout", "failed_to_build", "remote_failure", "tool_halted_before_testing"]
 
-# The Aborted reasons a target counts as failed for: the rest (skipped, an
+# The Aborted reasons a target counts as failed for, each with what failed
+# it as a target record's `detail` names it: the rest (skipped, an
 # interrupt) are skipped.
-_FAILED_ABORTS = ["analysis_failure", "loading_failure"]
+_FAILED_ABORTS = {"analysis_failure": "analysis", "loading_failure": "loading"}
 
 def progress_counts(status: str) -> tuple | None:
     """`(done, total)` from Bazel's status line (`[5,619 / 13,381] …`), or
@@ -122,7 +123,8 @@ def _action_record(label: str, payload, event_id = None) -> dict:
 _COMMAND_FAILURES = {"spawn": ["non_zero_exit", "timeout", "out_of_memory"], "sandbox": ["subprocess_start_failed"]}
 
 def failure_category(payload) -> tuple:
-    """`(kind, code)` of a failed action's `failure_detail`: which message
+    """`(kind, code)` of a build event's `failure_detail` (a failed
+    action's, a failed target's, `BuildFinished`'s): which message
     of its `category` oneof it has (`spawn`, `sandbox`, `test_action`,
     `execution`, …) and that message's code, lowercase
     (`non_zero_exit`); `("", "")` without one."""
@@ -245,7 +247,10 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     failure record (`kind` `target`), once per label, its `description`
     Bazel's (decoded, `repaired`): one that failed analysis (a
     `configured_label`, or a target's own with a description) or loading
-    (an `unconfigured_label`, a pattern with a description)."""
+    (an `unconfigured_label`, a pattern with a description). A target's
+    own with no description makes none, as its root causes decide whether
+    it is an entry or blocked (`note_blocked`); what failed it is
+    `aborted_detail`'s."""
     if kind == "progress":
         counts = bep_progress(str(bes_get(payload, "stderr", "") or ""))
         if counts:
@@ -253,7 +258,8 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     if aborted:
         reason = str(bes_get(payload, "reason", "") or "").lower()
         pattern = kind == "pattern_expanded"
-        label = " ".join([str(p) for p in (bes_get(event_id, "pattern", None) or [])]) if pattern else _label_of(event_id)
+        patterns = [str(p) for p in (bes_get(event_id, "pattern", None) or [])] if pattern else []
+        label = " ".join(patterns) if pattern else _label_of(event_id)
         description = _repaired(str(bes_get(payload, "description", "") or ""))
         failing = reason in _FAILED_ABORTS
         detail = None
@@ -266,7 +272,7 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
         elif kind in ("target_configured", "target_completed") and failing and description and not bes_get(event_id, "aspect", ""):
             detail = "analysis"
         if detail != None and label and not _has_target_record(state, label):
-            _add_failure(state, _target_record(label, detail, description, pattern, event_id))
+            _add_failure(state, _target_record(label, detail, description, patterns, event_id))
         return
     if kind == "workspace_config":
         state["exec_root"] = str(bes_get(payload, "local_exec_root", "") or "")
@@ -439,22 +445,36 @@ def note_blocked(state: dict, event) -> None:
         state["root_causes"][label] = roots
     message = _repaired(str(bes_get(bes_get(payload, "failure_detail", None), "message", "") or ""))
     if kind == "target_completed" and label and message and not acted and not _has_target_record(state, label):
-        _add_failure(state, _target_record(label, "target", message, False, event_id))
+        _add_failure(state, _target_record(label, "target", message, [], event_id, failure_category(payload)[1]))
+
+def aborted_detail(state: dict, label: str) -> str:
+    """What failed `label` as its first Aborted target event says
+    (`count_aborted`: its own `target_configured` or `target_completed`, or
+    a `configured_label` root's), named as a target record's `detail`
+    names it: `analysis` or `loading` for a failing reason
+    (`_FAILED_ABORTS`), else ""."""
+    return _FAILED_ABORTS.get(state["counts"]["aborted"].get(label, ""), "")
 
 def _has_target_record(state: dict, label: str) -> bool:
     """Whether `label` has a target's failure record already."""
     return any([r["kind"] == "target" and r["label"] == label for r in state["fails"]])
 
-def _target_record(label: str, detail: str, description: str, pattern: bool, event_id) -> dict:
+def _target_record(label: str, detail: str, description: str, patterns: list, event_id, failure_code: str = "") -> dict:
     """A target's failure record (`kind` `target`): what failed it
     (`detail`: `loading`, `analysis` or `target`), Bazel's `description`
-    of it as its one log, and whether `label` is a pattern's."""
+    of it as its one log, whether `label` names target patterns
+    (`pattern`; `label` joins the event's `patterns` with spaces), and,
+    for a target that failed with no action of its own, its
+    `failure_detail`'s code (`failure_code`, `source_input_missing`, from
+    `failure_category`)."""
     return {
         "kind": "target",
         "label": label,
         "detail": detail,
         "description": description,
-        "pattern": pattern,
+        "pattern": bool(patterns),
+        "patterns": patterns,
+        "failure_code": failure_code,
         "files": [("error", (description, False))] if description else [],
         "output": "",
         "config": _config_id(event_id),
@@ -511,17 +531,20 @@ def bazel_line(line: str) -> str:
         return line
     return line[close + 2:]
 
-def new_state(read = None, bb_root: str | None = None, ansi = None) -> dict:
+def new_state(read = None, bb_root: str | None = None, ansi = None, root: str = "") -> dict:
     """A fresh state for the build event hooks to collect into
     (`collect_event`) and the failure summary to read. `read` reads a file's
     tail (`std.fs.try_read_tail`), `bb_root` is the runner's bb_clientd mount
-    (`bb_clientd_root`), for finding a remote cache's log, and `ansi` the
+    (`bb_clientd_root`), for finding a remote cache's log, `ansi` the
     compiled `ANSI` pattern, to read a kept log's text as an error quotes
-    it."""
+    it, and `root` the workspace directory the CLI found
+    (`std.env.bazel_root_dir()`), for a build whose events reach no
+    `BazelTrait.build_event` hook."""
     return dict(
         read = read,
         bb_root = bb_root,
         ansi = ansi,
+        root = root,
         build = None,
         collected_errors = None,
         fails = [],
@@ -682,10 +705,11 @@ def count_aborted_test(counts: dict, label: str, reason: str, config: str = "") 
 def count_aborted(counts: dict, label: str, reason: str) -> None:
     """Tally a target that did not build, its Aborted `reason` given: failed
     when its loading or analysis did (`_FAILED_ABORTS`), else skipped; once
-    per label, as Bazel can report one under two ids."""
+    per label, as Bazel can report one under two ids, the first reason
+    kept (`aborted`, lowercase) for `aborted_detail`."""
     if not label or label in counts["aborted"]:
         return
-    counts["aborted"][label] = True
+    counts["aborted"][label] = reason.lower()
     if reason.lower() in _FAILED_ABORTS:
         _fail(counts, label)
     else:
@@ -834,7 +858,7 @@ def bep_progress(text: str) -> tuple | None:
     return last
 
 def build_outcome(inv: dict) -> str:
-    """What a finished build's `BuildFinished` says that ✔/✗ cannot:
+    """What a finished build's `BuildFinished` says that ✓/✗ cannot:
     `interrupted`, `ended without a result` without one, else nothing."""
     finished = inv.get("build_finished")
     if finished == None:
@@ -909,9 +933,10 @@ def _plain_text(state: dict, text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 def _workspace(state: dict) -> str:
-    """The workspace directory Bazel's `build_started` names, else ""."""
+    """The workspace directory Bazel's `build_started` names, else the one
+    the CLI found (`new_state`'s `root`), else ""."""
     started = (state.get("inv") or {}).get("build_started")
-    return str(bes_get(started, "workspace_directory", "") or "")
+    return str(bes_get(started, "workspace_directory", "") or state.get("root") or "")
 
 def _referrers(state: dict) -> dict:
     """Each root cause Bazel names (`root_causes`) with the targets that
@@ -969,9 +994,11 @@ failure_records = namespace(
     testonly_bep_progress = bep_progress,
     blocked_targets = blocked_targets,
     blocked_text = blocked_text,
+    aborted_detail = aborted_detail,
     testonly_bounded_log = bounded_log,
     build_outcome = build_outcome,
     build_succeeded = build_succeeded,
+    failure_category = failure_category,
     collect_event = collect_event,
     COMMAND_FAILURES = _COMMAND_FAILURES,
     testonly_count_aborted = count_aborted,

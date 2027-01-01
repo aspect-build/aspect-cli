@@ -147,7 +147,8 @@ def add_tip(
     with 🟡 warning, 📌 important or 💬 note for the other severities;
     the emoji shows under the `emoji` and `bare` presets only. Once the
     task ends, a line per id counts what was not printed, and a last tip,
-    `tips-hint`, says how to silence a tip.
+    `tips-hint`, gives the command that silences the first tip printed for
+    you (`aspect settings add tips.silence <id>`).
 
     The single entry point for tips.
 

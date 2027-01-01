@@ -1,0 +1,28 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m target //pf:x (0 packages loaded, 0 targets configured)
+[1A[K[31m[1mERROR: [0m${WORKSPACE}/pf/BUILD.bazel:1:8: While resolving toolchains for target //pf:x (66da99d): com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by ${WORKSPACE}/pf/BUILD.bazel
+[32mAnalyzing:[0m target //pf:x (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/pf/BUILD.bazel:1:8: com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by ${WORKSPACE}/pf/BUILD.bazel
+[32mAnalyzing:[0m target //pf:x (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0mAnalyzed target //pf:x (0 packages loaded, 0 targets configured).
+
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//pf:x', it will not be built.
+
+[1A[K[32mINFO: [0mFound 0 targets...
+
+[1A[K[31m[1mERROR: [0mcommand succeeded, but not all targets were analyzed
+
+[1A[K[32mINFO: [0mElapsed time: 0.048s, Critical Path: 0.00s
+
+[1A[K[32mINFO: [0m1 process: 1 internal.
+
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[31m[1mFAILED:[0m 
+[1A[K[0m

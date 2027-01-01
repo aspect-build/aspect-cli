@@ -242,7 +242,8 @@ pub struct BazelRecord {
     /// Why its client never got going (a stream that could not be bound).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
-    /// The id every gRPC BES sink indexed it under.
+    /// The id every gRPC BES sink indexed it under: its first attempt's,
+    /// when bazel retried the build within the invocation.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sink_invocation_id: String,
     /// What its build event stream said, when it had one.
@@ -294,6 +295,11 @@ pub struct DroppedBuilds {
     /// `targets_failed` (`history_query.failure_pair`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets_failed_own: Option<u64>,
+    /// Their summaries' failed target pattern entries
+    /// ([`Summary::target_pattern_failures`], 0 for one that has none),
+    /// added up, as `targets_failed_own`; None for none summed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pattern_failures: Option<u64>,
     /// Their summaries' targets blocked by others' failures, added up; None
     /// as `targets_failed_own`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,6 +361,10 @@ impl DroppedBuilds {
         add(
             &mut self.targets_failed_own,
             s.targets_failed_own.unwrap_or(s.targets_failed),
+        );
+        add(
+            &mut self.target_pattern_failures,
+            s.target_pattern_failures.unwrap_or_default(),
         );
         add(
             &mut self.targets_blocked,

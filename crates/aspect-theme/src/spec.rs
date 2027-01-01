@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use crate::colour::{ansi_index, nearest16, parse_hex, rgb256};
+use crate::quoted;
 
 /// One of the terminal's 16 colours, or `None` for its own (`"default"`).
 pub(crate) type Ansi = Option<u8>;
@@ -86,6 +87,26 @@ fn is_tiers(map: &serde_json::Map<String, Value>) -> bool {
 }
 
 impl RoleSpec {
+    /// The roles this value names at the 16-colour depth (`at16`) or at a
+    /// richer one, as resolving it follows them: a reference's, and a
+    /// style's `fg` and `bg` references, its `16` style's in their place at
+    /// the 16-colour depth when it has one.
+    pub(crate) fn referenced_roles(&self, at16: bool) -> Vec<&str> {
+        match self {
+            RoleSpec::Ref(role) => vec![role.as_str()],
+            RoleSpec::None => Vec::new(),
+            RoleSpec::Style(style) => style.referenced_roles(at16),
+        }
+    }
+
+    /// The roles this value names at any depth: [`Self::referenced_roles`]
+    /// at the 16-colour depth and at the richer ones.
+    pub(crate) fn referenced_roles_at_any_depth(&self) -> Vec<&str> {
+        let mut out = self.referenced_roles(false);
+        out.extend(self.referenced_roles(true));
+        out
+    }
+
     pub(crate) fn parse(value: &Value) -> Result<RoleSpec, String> {
         match value {
             Value::String(s) if s.starts_with('@') => Ok(RoleSpec::Ref(reference(s)?)),
@@ -116,9 +137,26 @@ impl RoleSpec {
 }
 
 impl StyleSpec {
+    /// The roles this style's `fg` and `bg` name at the 16-colour depth
+    /// (`at16`) or at a richer one: its `16` style's at the 16-colour depth
+    /// when it has one, else its own.
+    fn referenced_roles(&self, at16: bool) -> Vec<&str> {
+        let style = match (&self.sixteen, at16) {
+            (Some(sixteen), true) => sixteen,
+            _ => self,
+        };
+        [&style.fg, &style.bg]
+            .into_iter()
+            .filter_map(|c| match c {
+                Some(ColourSpec::Ref(role)) => Some(role.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn parse(value: &Value) -> Result<StyleSpec, String> {
         let Value::Object(map) = value else {
-            return Err(format!("a style is an object, got {value}"));
+            return Err(format!("a style is an object, got {}", quoted(value)));
         };
         let mut style = StyleSpec::default();
         for (key, v) in map {
@@ -127,7 +165,8 @@ impl StyleSpec {
                 Value::Bool(false) => Ok(Attr::Off),
                 Value::String(s) if s == "hyperlinks" => Ok(Attr::Hyperlinks),
                 _ => Err(format!(
-                    "\"{key}\" must be true, false or \"hyperlinks\", got {v}"
+                    "\"{key}\" must be true, false or \"hyperlinks\", got {}",
+                    quoted(v)
                 )),
             };
             match key.as_str() {
@@ -141,7 +180,7 @@ impl StyleSpec {
                 "sgr" => {
                     let s = v
                         .as_str()
-                        .ok_or_else(|| format!("\"sgr\" must be a string, got {v}"))?;
+                        .ok_or_else(|| format!("\"sgr\" must be a string, got {}", quoted(v)))?;
                     if !s.bytes().all(|b| b.is_ascii_digit() || b == b';') {
                         return Err(format!(
                             "\"sgr\" takes SGR parameters such as \"1;38;5;75\", got {s:?}"
@@ -183,7 +222,7 @@ impl ColourSpec {
                     match key.as_str() {
                         "rgb" => {
                             rgb = Some(v.as_str().and_then(parse_hex).ok_or_else(|| {
-                                format!("\"rgb\" must be a #rrggbb colour, got {v}")
+                                format!("\"rgb\" must be a #rrggbb colour, got {}", quoted(v))
                             })?)
                         }
                         "256" => i256 = Some(index(v)?),
@@ -204,7 +243,7 @@ impl ColourSpec {
                     ansi,
                 })
             }
-            other => Err(format!("{other} is not a colour")),
+            other => Err(format!("{} is not a colour", quoted(other))),
         }
     }
 
@@ -236,7 +275,8 @@ fn ansi_name(key: &str, v: &Value) -> Result<Ansi, String> {
         Some("default") => Ok(None),
         Some(name) if ansi_index(name).is_some() => Ok(ansi_index(name)),
         _ => Err(format!(
-            "\"{key}\" must be an ANSI colour name or \"default\", got {v}"
+            "\"{key}\" must be an ANSI colour name or \"default\", got {}",
+            quoted(v)
         )),
     }
 }
@@ -246,7 +286,7 @@ fn index(value: &Value) -> Result<u8, String> {
         .as_u64()
         .filter(|n| *n <= 255)
         .map(|n| n as u8)
-        .ok_or_else(|| format!("{value} is not a 256-colour index (0-255)"))
+        .ok_or_else(|| format!("{} is not a 256-colour index (0-255)", quoted(value)))
 }
 
 fn reference(s: &str) -> Result<String, String> {
@@ -316,7 +356,7 @@ mod tests {
             (json!("purple"), "is not a colour"),
             (json!(300), "0-255"),
             (json!("#12"), "#rrggbb"),
-            (json!("tool"), "is not a colour"),
+            (json!("bazel"), "is not a colour"),
             (
                 json!({"fg": "red", "blink": true}),
                 "unknown style key \"blink\"",

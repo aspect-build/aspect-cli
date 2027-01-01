@@ -47,8 +47,9 @@ fn laid_out(text: &str) -> impl Iterator<Item = (usize, char, usize)> + '_ {
     })
 }
 
-/// How many cells a terminal draws `text` in.
-pub(super) fn width(text: &str) -> usize {
+/// How many cells a terminal draws `text` in: what `std.term.width` says,
+/// and how the verdict's phase breakdown aligns its columns.
+pub(crate) fn width(text: &str) -> usize {
     laid_out(text).map(|(_, _, n)| n).sum()
 }
 

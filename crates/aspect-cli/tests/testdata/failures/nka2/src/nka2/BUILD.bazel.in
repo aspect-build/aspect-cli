@@ -1,0 +1,3 @@
+load(":defs.bzl", "refuse")
+refuse(name = "bad")
+genrule(name = "top", srcs = [":bad"], outs = ["top.txt"], cmd = "true")

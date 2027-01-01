@@ -1,0 +1,10 @@
+exit 2
+── Other errors from Bazel ──
+ERROR: com.google.devtools.build.lib.packages.NoSuchTargetException: no such target
+         '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by pf/BUILD.bazel
+0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
+--- Failures tab
+! com.google.devtools.build.lib.packages.NoSuchTargetException: no such target …n package 'pf' defined by pf/BUILD.bazel
+--- Report
+other_errors: "com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by pf/BUILD.bazel"
+bazel_failure: {"exit_code":2,"finished":true,"exit_code_name":"COMMAND_LINE_ERROR","failure_code":"PLATFORM_MAPPING_EVALUATION_FAILURE","message":"com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by ${WORKSPACE}/pf/BUILD.bazel","last_lines":[]}

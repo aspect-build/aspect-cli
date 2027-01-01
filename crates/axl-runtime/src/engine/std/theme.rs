@@ -17,6 +17,8 @@
 //! ([`crate::theme::learn_background`]). Each call answers for the theme as
 //! it is then.
 
+use std::collections::BTreeMap;
+
 use allocative::Allocative;
 use derive_more::Display;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
@@ -179,43 +181,140 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// `family` (`aspect`, or None), `appearance` (`dark`, `light` or
     /// `any`), `background` (`dark` or `light` when the terminal's is known,
     /// else None), `follows_terminal` (whether the background is unknown, so
-    /// its status roles take the terminal's own colours), `bazel` (`shared`
-    /// or `tool`), `hyperlinks` (whether the terminal opens OSC 8 links),
-    /// `syntax_theme` (a syntect theme name, or None) and `roles` (every
-    /// role name).
+    /// its status roles take the terminal's own colours), `bazel_colors`
+    /// (`theme` or `bazel`), `hyperlinks` (whether the terminal opens OSC 8 links),
+    /// `syntax_theme` (a syntect theme name, or None), `roles` (every
+    /// role name), and the console's `icons` and `marks` the theme sets, by
+    /// name, and its `show_icons`: none and false for a task whose console
+    /// lays out as `agent`, which draws the built-in ones (as `theme.mark`
+    /// does); and `show_logo`, the theme's `show_logo` after the settings
+    /// that override it (`theme.show_logo`, `ctx.theme.select`): whether
+    /// the console's banner is the logo card (`card`), false for a run a
+    /// coding agent starts.
     fn info<'v>(
         #[allow(unused)] this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let palette = RuntimeEnv::from_eval(eval)?.theme.get();
+        let env = RuntimeEnv::from_eval(eval)?;
+        let palette = env.theme.get();
         let theme = palette.theme();
+        let none = BTreeMap::new();
+        let (icons, marks, show_icons) =
+            if env.builtin_marks.load(std::sync::atomic::Ordering::Relaxed) {
+                (&none, &none, false)
+            } else {
+                (&theme.icons, &theme.marks, theme.show_icons)
+            };
         let info = serde_json::json!({
             "name": theme.name,
             "family": theme.family,
             "appearance": theme.appearance.name(),
             "background": theme.background.map(|a| a.name()),
             "follows_terminal": theme.follows_terminal,
-            "bazel": match palette.bazel() {
-                aspect_theme::Bazel::Shared => "shared",
-                aspect_theme::Bazel::Tool => "tool",
-            },
+            "bazel_colors": palette.bazel_colors().name(),
             "hyperlinks": palette.hyperlinks(),
             "syntax_theme": theme.syntax_theme,
             "roles": theme.roles().collect::<Vec<_>>(),
+            "icons": icons,
+            "marks": marks,
+            "show_icons": show_icons,
+            "show_logo": theme.show_logo,
         });
         Ok(eval.heap().alloc(info))
     }
 
-    /// Pin the run's theme to the built-in `name` (a family takes its
-    /// `appearance` variant) at `depth` (24, 256 or 16), its background
-    /// known: for a test that asserts the escapes a theme writes, whatever
-    /// the environment it runs in. Only a test may call it: code in a
-    /// `*_test.axl` file, or the runtime's own tests; anywhere else it fails.
+    /// The theme's logo for the full-screen console's welcome card, or None
+    /// for a theme with none, or a run a coding agent starts: `drawn`, its
+    /// rows each in its paint's colours where `stream` takes colour, else
+    /// as `rows`; `rows`, the art unstyled, as the theme file has it;
+    /// `name_row`, the row the name and version sit beside; `link_rows`,
+    /// the two the links do; `tagline`, `""` for none.
+    fn logo<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = named, default = "stderr")] stream: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let palette = env.theme.get();
+        let Some(logo) = palette.theme().logo.as_ref() else {
+            return Ok(Value::new_none());
+        };
+        let drawn = match gated(env, stream)? {
+            true => palette.logo().map(<[String]>::to_vec).unwrap_or_default(),
+            false => logo.rows.clone(),
+        };
+        let out = serde_json::json!({
+            "drawn": drawn,
+            "rows": logo.rows,
+            "name_row": logo.name_row,
+            "link_rows": logo.link_rows,
+            "tagline": logo.tagline,
+        });
+        Ok(eval.heap().alloc(out))
+    }
+
+    /// The logo card, `cols` wide, as the console's banner and the
+    /// full-screen console's welcome card draw it: a row for each of the
+    /// art's rows (the theme's `logo`, else the Aspect mark), with
+    /// `Aspect CLI  v<version>` beside its name row, a theme's tagline beside
+    /// its first free row where it fits, and the docs and the source beside
+    /// its two link rows (`Docs    aspect.build/go/cli`) where the full card
+    /// fits, else `Docs · GitHub` beside the first; None where not even the
+    /// name and version fit beside the art. `version` is the CLI's own when
+    /// None. `stream` as for `sgr`. With `screen`, drawn for a full-screen
+    /// surface: links always OSC 8, the name bold and the links underlined
+    /// where no colour is drawn. Without it, lines as the banner prints
+    /// them: OSC 8 links only where the terminal is known to open them,
+    /// each URL written whole (`https://…`) where not, the docs URL in place
+    /// of `Docs · GitHub`, and a debug build saying so beside the art.
+    /// Rows are not padded to `cols`.
+    fn card<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] cols: i32,
+        #[starlark(require = named, default = NoneOr::None)] version: NoneOr<&str>,
+        #[starlark(require = named, default = false)] screen: bool,
+        #[starlark(require = named, default = "stderr")] stream: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let surface = match screen {
+            true => crate::banner::Surface::Screen,
+            false => crate::banner::Surface::Lines,
+        };
+        let colored = gated(env, stream)?;
+        let version = version
+            .into_option()
+            .unwrap_or(&env.cli_version)
+            .to_string();
+        let card = crate::banner::card(
+            &env.theme.get(),
+            colored,
+            surface,
+            cols.max(0) as usize,
+            &version,
+            !screen && aspect_telemetry::is_debug_build(),
+        );
+        Ok(match card {
+            Some(rows) => eval.heap().alloc(rows),
+            None => Value::new_none(),
+        })
+    }
+
+    /// Pin the run's theme to `name` (a family takes its `appearance`
+    /// variant) at `depth` (24, 256 or 16), its background known: for a test
+    /// that asserts the escapes, icons or marks a theme draws, whatever the
+    /// environment it runs in. `name` is a built-in theme or family, or one
+    /// that `themes` defines: a dict of themes by name, as `config.json`'s
+    /// `themes` holds them, for a test that brings a theme of its own. A
+    /// theme with anything wrong with it fails, saying what. Only a test may
+    /// call it: code in a `*_test.axl` file, or the runtime's own tests;
+    /// anywhere else it fails.
     fn testonly_pin<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] name: &str,
         #[starlark(require = named, default = 256)] depth: i32,
         #[starlark(require = named, default = "dark")] appearance: &str,
+        #[starlark(require = named, default = NoneOr::None)] themes: NoneOr<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let caller = RuntimeEnv::current_script_path(eval)?;
@@ -244,9 +343,30 @@ fn theme_methods(registry: &mut MethodsBuilder) {
                 ));
             }
         };
-        let theme = aspect_theme::Library::default()
+        let config = match themes.into_option() {
+            None => Default::default(),
+            Some(themes) => match themes.to_json_value()? {
+                serde_json::Value::Object(map) => map.into_iter().collect(),
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "themes is a dict of themes by name, got {other}"
+                    ));
+                }
+            },
+        };
+        let library = aspect_theme::Library {
+            config,
+            ..Default::default()
+        };
+        let theme = library
             .choose(name, Some(appearance), &mut || aspect_theme::Seen::Unknown)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if !theme.warnings.is_empty() {
+            return Err(anyhow::anyhow!(
+                "theme.testonly_pin: {}",
+                theme.warnings.join("; ")
+            ));
+        }
         let palette = aspect_theme::Palette::new(theme, Some(depth), false);
         RuntimeEnv::from_eval(eval)?
             .theme
@@ -255,23 +375,62 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The mark of a `verdict` (`passed`, `flagged`, `failed` or
-    /// `cancelled`), unstyled: `✓`, `✓`, `✗` or `■`
-    /// ([`crate::console::verdict_mark`]), the glyph every console preset
-    /// marks a verdict with. The caller styles it in the role it draws it
-    /// in; `ctx.console.mark` is the same glyph in its `verdict.*` role.
-    /// Any other verdict fails, naming the near miss.
+    /// `cancelled`), unstyled: the run's theme's `marks` entry, else `✓`,
+    /// `✓`, `✗` or `■` ([`crate::console::theme_mark`]), the glyph the
+    /// task's console marks a verdict with. A task whose console lays out as
+    /// `agent` draws the built-in ones whatever the theme
+    /// ([`RuntimeEnv::builtin_marks`]). The caller styles it in the role it
+    /// draws it in; `ctx.console.mark` is the same glyph in its `verdict.*`
+    /// role. Any other verdict fails, naming the near miss.
     fn mark<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] verdict: &str,
-    ) -> anyhow::Result<&'static str> {
-        crate::console::verdict_mark(verdict)
-            .map(|(glyph, _)| glyph)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "theme.mark: {}",
-                    crate::console::unknown_verdict_error(verdict)
-                )
-            })
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<String> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let mark = if env.builtin_marks.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::console::verdict_mark(verdict).map(|(glyph, _)| glyph.to_owned())
+        } else {
+            crate::console::theme_mark(env.theme.get().theme(), verdict).map(str::to_owned)
+        };
+        mark.ok_or_else(|| {
+            anyhow::anyhow!(
+                "theme.mark: {}",
+                crate::console::unknown_verdict_error(verdict)
+            )
+        })
+    }
+
+    /// The named icon `name` (`task`, `lint`, `release`, `dependency`,
+    /// `fix`, `reproduce` or `day`), unstyled: the run's theme's `icons`
+    /// entry, else the built-in one ([`crate::console::theme_icon`]), `""`
+    /// where the theme hides it or there is none (`day`'s default). A task
+    /// whose console lays out as `agent` gets the built-in ones whatever the
+    /// theme, as with `mark`. Whether and where it shows is the caller's:
+    /// `ctx.console.icon` is the one that follows the console's layout and
+    /// `show_icons`. Any other name fails, naming the near miss.
+    fn icon<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] name: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<String> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let icon = if env.builtin_marks.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::console::ICONS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, glyph)| glyph.to_string())
+        } else {
+            crate::console::theme_icon(env.theme.get().theme(), name).map(str::to_owned)
+        };
+        icon.ok_or_else(|| {
+            let names = crate::console::ICONS.map(|(n, _)| n);
+            anyhow::anyhow!(
+                "theme.icon: unknown icon {name:?}{} (known: {})",
+                crate::suggest::did_you_mean(name, names),
+                names.join(", ")
+            )
+        })
     }
 
     /// The SGR reset, `"\x1b[0m"`.
@@ -385,8 +544,8 @@ _ERROR = theme.sgr("label.error")
 
 def _impl(ctx):
     i = ctx.std.theme.info()
-    got = [_ERROR, theme.sgr("label.error"), theme.sgr("accent"), i["name"], i["family"], i["follows_terminal"], i["bazel"], i["hyperlinks"], "bazel.status.success" in i["roles"]]
-    want = ["\x1b[1;31m", "\x1b[1;31m", "\x1b[38;5;75m", "aspect-dark", "aspect", True, "shared", False, True]"#,
+    got = [_ERROR, theme.sgr("label.error"), theme.sgr("accent"), i["name"], i["family"], i["follows_terminal"], i["bazel_colors"], i["hyperlinks"], "bazel.info" in i["roles"]]
+    want = ["\x1b[1;31m", "\x1b[1;31m", "\x1b[38;5;75m", "aspect-dark", "aspect", True, "theme", False, True]"#,
             true,
             &[("TERM", "xterm-256color")],
         );
@@ -418,6 +577,223 @@ def _impl(ctx):
             err.contains(r#"theme.mark: unknown verdict "faild"; did you mean "failed"?"#),
             "{err}"
         );
+    }
+
+    /// A repository's `config.axl` that defines a theme with a mark for
+    /// each verdict, an icon for the `build` phase and `show_icons`, and
+    /// picks it.
+    const FESTIVE: &str = r#"
+def config(ctx):
+    ctx.theme.define("festive", {
+        "extends": "aspect-dark",
+        "show_icons": True,
+        "icons": {"phase.build": "🧸", "day": "☀", "fix": ""},
+        "logo": {"rows": ["a", "b", "c"], "paint": ["x", " ", " "], "colors": {"x": "red"}, "name_row": 0, "link_rows": [1, 2]},
+        "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"},
+    })
+    ctx.theme.select(name = "festive")
+"#;
+
+    /// [`check`] with [`FESTIVE`] as the repository's `config.axl`.
+    fn check_festive(body: &str, vars: &[(&str, &str)]) {
+        let code = format!(
+            "{body}\n    if got != want:\n        fail(\"got \" + repr(got) + \" want \" + repr(want))\n    return 0\n\ncheck = task(implementation = _impl)\n"
+        );
+        let result = crate::test::eval(&code)
+            .with_loader()
+            .with_config(FESTIVE)
+            .with_host_env(false, true, vars)
+            .run_task(0);
+        assert!(matches!(result, Ok(Some(0))), "{result:?}");
+    }
+
+    /// `theme.mark` is the run's theme's mark where the theme sets one, and
+    /// `info` says what it sets.
+    #[test]
+    fn mark_follows_the_themes_marks() {
+        check_festive(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    info = theme.info()
+    got = [theme.mark(v) for v in ["passed", "flagged", "failed", "cancelled"]]
+    got += [info["show_icons"], info["marks"]["failed"], info["icons"]["phase.build"]]
+    want = ["🎄", "🔔", "🪨", "⛄", True, "🪨", "🧸"]"#,
+            &[("CLICOLOR_FORCE", "1")],
+        );
+    }
+
+    /// A run a coding agent starts draws the built-in marks whatever its
+    /// theme: `theme.mark` and `ctx.console.mark` agree on `✗`, where a
+    /// person's run of the same theme draws its `🪨`; and no logo.
+    #[test]
+    fn a_coding_agents_run_keeps_the_built_in_marks() {
+        let body = |want: &str| {
+            format!(
+                r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.mark("failed"), ctx.std.theme.info()["marks"].get("failed", ""), theme.info()["show_icons"], theme.logo() != None]
+    want = [{want}]"#
+            )
+        };
+        let colour = ("CLICOLOR_FORCE", "1");
+        check_festive(&body(r#""🪨", "🪨", True, True"#), &[colour]);
+        check_festive(
+            &body(r#""✗", "", False, False"#),
+            &[colour, ("CLAUDECODE", "1")],
+        );
+    }
+
+    /// `theme.icon` is the run's theme's icon where it sets one (`""` where
+    /// it hides one), else the built-in one, `""` for `day`; a coding
+    /// agent's run gets the built-in ones; an unknown name fails, naming the
+    /// near miss.
+    #[test]
+    fn icon_follows_the_themes_icons() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.icon(n) for n in ["day", "lint", "fix", "task"]]
+    want = ["", "🧹", "🛠️", "🎬"]"#,
+            false,
+            DARK_CI,
+        );
+        let body = |want: &str| {
+            format!(
+                r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.icon(n) for n in ["day", "lint", "fix"]]
+    want = [{want}]"#
+            )
+        };
+        let colour = ("CLICOLOR_FORCE", "1");
+        check_festive(&body(r#""☀", "🧹", """#), &[colour]);
+        check_festive(&body(r#""", "🧹", "🛠️""#), &[colour, ("CLAUDECODE", "1")]);
+        let result = crate::test::eval(
+            "load(\"@std//theme.axl\", \"theme\")\n\ndef _impl(ctx):\n    return theme.icon(\"lnt\")\n\ncheck = task(implementation = _impl)\n",
+        )
+        .with_loader()
+        .with_host_env(false, false, DARK_CI)
+        .run_task(0);
+        let err = format!("{:?}", result.unwrap_err());
+        assert!(
+            err.contains(r#"theme.icon: unknown icon "lnt"; did you mean "lint"?"#),
+            "{err}"
+        );
+    }
+
+    /// `theme.logo` is None for a theme with none; for one with a logo, its
+    /// rows painted where the stream takes colour (`True`), plain where it
+    /// does not (`False`), and its rows, `name_row`, `link_rows` and
+    /// tagline.
+    #[test]
+    fn logo_is_the_themes_logo() {
+        check(
+            r##"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    none = theme.logo(stream = True)
+    logo = {"rows": ["ab", "cd", "ef", "gh"], "paint": ["x ", "  ", "  ", "  "], "colors": {"x": "#ff0000"}, "name_row": 1, "link_rows": [0, 2], "tagline": "hi"}
+    theme.testonly_pin("mine", themes = {"mine": {"extends": "aspect-dark", "logo": logo}})
+    drawn = theme.logo(stream = True)
+    got = [none, drawn["drawn"], theme.logo(stream = False)["drawn"], drawn["rows"], drawn["name_row"], drawn["link_rows"], drawn["tagline"]]
+    want = [None, ["\x1b[38;5;196ma\x1b[0mb", "cd", "ef", "gh"], ["ab", "cd", "ef", "gh"], ["ab", "cd", "ef", "gh"], 1, [0, 2], "hi"]"##,
+            false,
+            DARK_CI,
+        );
+    }
+
+    /// `theme.card` is the card `banner::card` lays out: None where even
+    /// the name and version do not fit beside the art, the CLI's own
+    /// version unless given one, plain where the stream takes no colour,
+    /// drawn for a full screen with `screen`, and a debug build marked in
+    /// lines alone.
+    #[test]
+    fn card_is_the_banners_card() {
+        check(
+            r##"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    plain = theme.card(80, version = "1.2.3", stream = False)
+    screen = theme.card(80, version = "1.2.3", screen = True, stream = False)
+    colored = theme.card(80, version = "1.2.3", stream = True)
+    got = [theme.card(30, version = "1.2.3"), len(plain), plain[0].rstrip(), "\x1b" in "".join(plain), "https://aspect.build/go/cli" in plain[2]]
+    got += ["\x1b]8;;" in screen[2], "\x1b[1m" in screen[0], "(debug build)" in screen[1], "\x1b[" in colored[0]]
+    got += [ctx.std.env.aspect_cli_version() in theme.card(80, stream = False)[0]]
+    want = [None, 4, "   ▗███▖     Aspect CLI  v1.2.3", False, True, True, True, False, True, True]"##,
+            false,
+            DARK_CI,
+        );
+    }
+
+    /// `testonly_pin` pins a theme the test defines (`themes`), and fails,
+    /// saying why, on one with anything wrong with it.
+    #[test]
+    fn testonly_pin_takes_a_tests_own_theme_and_refuses_a_broken_one() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    theme.testonly_pin("mine", themes = {"mine": {"extends": "aspect-dark", "marks": {"failed": "x"}}})
+    got = [theme.info()["name"], theme.mark("failed")]
+    want = ["mine", "x"]"#,
+            false,
+            DARK_CI,
+        );
+        let result = crate::test::eval(
+            "load(\"@std//theme.axl\", \"theme\")\n\ndef _impl(ctx):\n    theme.testonly_pin(\"bad\", themes = {\"bad\": {\"extends\": \"aspect-dark\", \"marks\": {\"failed\": \"\"}}})\n    return 0\n\ncheck = task(implementation = _impl)\n",
+        )
+        .with_loader()
+        .with_host_env(false, false, DARK_CI)
+        .run_task(0);
+        let err = format!("{:?}", result.unwrap_err());
+        assert!(
+            err.contains(r#"theme.testonly_pin: theme "bad": "marks.failed" must not be empty"#),
+            "{err}"
+        );
+    }
+
+    /// `theme.mark` draws the built-in `christmas` theme's marks, and a
+    /// coding agent's run of it the built-in ones.
+    #[test]
+    fn christmas_marks_reach_theme_mark() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    theme.testonly_pin("christmas")
+    info = theme.info()
+    got = [theme.mark(v) for v in ["passed", "flagged", "failed", "cancelled"]]
+    got += [info["show_icons"], info["icons"]["phase.build"]]
+    want = ["🎄", "🔔", "🪨", "⛄", True, "🧸"]"#,
+            false,
+            DARK_CI,
+        );
+        let body = |want: &str| {
+            format!(
+                r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.mark("failed"), theme.mark("failed") in ctx.console.mark("failed")]
+    want = [{want}]"#
+            )
+        };
+        let vars = [("ASPECT_THEME", "christmas"), ("CLICOLOR_FORCE", "1")];
+        check(&body(r#""🪨", True"#), true, &vars);
+        let agent = [vars[0], vars[1], ("CLAUDECODE", "1")];
+        check(&body(r#""✗", True"#), true, &agent);
     }
 
     #[test]
