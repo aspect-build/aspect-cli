@@ -1,0 +1,4 @@
+for x in y: pass
+# after a one-line for
+def noop():
+    pass

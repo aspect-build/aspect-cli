@@ -1,0 +1,11 @@
+go_library(
+    name = "kotlin",
+    srcs = [
+        "@tree-sitter-kotlin//:srcs",
+        "binding.go"  # keep,
+    ],
+    cgo = True,
+    copts = ["-Iexternal/*tree-sitter-kotlin"],
+    importpath = "github.com/aspect-build/aspect-gazelle/treesitter/kotlin",
+    visibility = ["//visibility:public"],
+)

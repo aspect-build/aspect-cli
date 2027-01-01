@@ -1,0 +1,45 @@
+{
+  "synced": {
+    "commit": "af3aa417e64763c30d32966d2234df4f5c83597c",
+    "tag": "v10.3.0",
+    "module": "github.com/bazel-contrib/buildtools/v10",
+    "version": "v10.3.0",
+    "goyacc": "v0.50.0",
+    "grammar": "af3aa417e64763c30d32966d2234df4f5c83597c",
+    "previous": "82285db8e1af42013d863701e44735b1e07bdefe"
+  },
+  "upstream": [
+    {
+      "commit": "9361c679a7b3f341be2fd7421f04774e4b054075",
+      "summary": "Format trailing commas consistently (#1527)",
+      "ported": "starlark-cst print.rs: trailing commas after *args and **kwargs in calls and after the last parameter of a def whose ) is on its own line"
+    },
+    {
+      "commit": "e41a4cef10135db91c08f76e086f5a21adc81235",
+      "summary": "Fix buildifier changing the meaning of `not not x == y` (#1532)",
+      "ported": "starlark-cst print.rs: a not directly inside another not prints without parentheses"
+    },
+    {
+      "commit": "fd64c67179137a04ddbf5c1a02292bae48b0dcab",
+      "summary": "Keep the exponent digit when formatting floats with a zero exponent (#1543)",
+      "ported": "bazel-starlark rewrite.rs: editfloat keeps one 0 of a zero exponent and skips an exponent without digits"
+    },
+    {
+      "commit": "2d5b24ef57b0fc124c6f28d08d093bf18ac9ae8e",
+      "summary": "Sort implementation_deps immediately after deps (#1544)",
+      "policy": [
+        "tables"
+      ]
+    },
+    {
+      "commit": "ee312c3d2d132d22c3bea64a25bbd7ab60e414d0",
+      "summary": "Don't crash on a backslash before a non-ASCII character in a string (#1559)",
+      "none": "buildtools panicked on a backslash before a non-ASCII character; starlark-cst quote.rs already treats it as an incorrect escape"
+    },
+    {
+      "commit": "af3aa417e64763c30d32966d2234df4f5c83597c",
+      "summary": "Don't rewrite floats with leading zeros as octal numbers (#1560)",
+      "ported": "bazel-starlark rewrite.rs: editoctal skips literals with a ., e or E"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+load(":defs.bzl", "chk")
+
+chk(
+    name = "a",
+    cmd = "echo 'error: AAA mismatch in a' >&2; exit 3",
+    msg = "Checking against //xn:b",
+)
+
+# #
+Y = [x *  #
+     2 for x in range(10) if x % 2 == 0]  # comprehension
+
+chk(
+    name = "b",
+    cmd = "sleep 0.3; echo 'error: BBB mismatch in b' >&2; exit 3",
+    msg = "Checking against //xn:a",
+)
+
+chk(
+    name = "c",
+    cmd = "echo 'error: CCC alone' >&2; exit 5",
+    msg =  # #
+        "Checking against //xn:d",
+)
+
+chk(
+    name = "d",
+    cmd = "echo ok > $@ ; touch bazel-out/x 2>/dev/null; true",
+    msg = "Checking d",
+)

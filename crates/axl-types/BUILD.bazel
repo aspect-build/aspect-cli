@@ -6,6 +6,7 @@ rust_library(
     visibility = [
         "//crates/axl-proto:__pkg__",
         "//crates/axl-runtime:__pkg__",
+        "//crates/bazel-starlark-profile:__pkg__",
         "//crates/starbuf-types:__pkg__",
     ],
     deps = [

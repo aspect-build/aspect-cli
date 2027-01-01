@@ -1,0 +1,87 @@
+type T = Callable[[
+    int,
+    str,
+], int]
+# keep
+go_library(
+    name = "platforms",
+    srcs = [
+        "no_cgo.go",
+        "tag_l.go",
+        "cgo_generic.go",
+        "suffix_arm.go",
+        "constraints_dual_no_cgo.go",
+        "tag_d.go",
+        "generic.go",
+        "cgo_linux.go",
+        "release.go",
+        "suffix_darwin.go",
+        "cgo_linux.c",
+        "new_constraint_a.go", "cgo_generic.c",
+        "constraints_dual_cgo.go",
+        "suffix_linux.go",
+        "constraints_verify_demorgans_law.go",
+        "suffix_amd64.go",
+        "tag_a.go",
+   
+    ] + select({ "//conditions:default": [
+        "no_cgo.go",
+        "tag_l.go",
+        "cgo_generic.go",
+        "suffix_arm.go",
+        "constraints_dual_no_cgo.go",
+        "tag_d.go",
+        "generic.go",
+        "cgo_linux.go",
+        "release.go",
+        "suffix_darwin.go",
+        "cgo_linux.c",
+        "new_constraint_a.go", "cgo_generic.c",
+        "constraints_dual_cgo.go",
+        "suffix_linux.go",
+        "constraints_verify_demorgans_law.go",
+        "suffix_amd64.go",
+        "tag_a.go",
+   
+    ], "@platforms//os:linux": ["cgo_generic.c", "constraints_verify_demorgans_law.go", "cgo_linux.c", "new_constraint_a.go", "constraints_dual_no_cgo.go", "tag_a.go", "constraints_dual_cgo.go", "no_cgo.go", "tag_l.go", "generic.go", "suffix_darwin.go", "cgo_generic.go", "tag_d.go", "cgo_linux.go", "release.go", "suffix_arm.go", "suffix_linux.go", "suffix_amd64.go"]}),
+    _gazelle_imports = [
+        "example.com/repo/platforms/generic",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "example.com/repo/platforms/linux",
+        ],
+        "@io_bazel_rules_go//go/platform:darwin": [
+            "example.com/repo/platforms/darwin",
+        ],
+        "@io_bazel_rules_go//go/platform:ios": [
+            "example.com/repo/platforms/darwin",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "example.com/repo/platforms/linux",
+        ],
+        "//conditions:default": [],
+    }),
+    cgo = True,
+    copts = [
+        "-DGENERIC",
+    ] + select(  # keep
+{
+        "@io_bazel_rules_go//go/platform:android": [
+            "-DLINUX",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "-DLINUX",
+        ],
+        "//conditions:default": [],
+    }),
+    importpath = "example.com/repo/platforms",
+        
+    visibility = ["//visibility:public"],
+)
+
+go_test(  # 
+
+    name = "platforms_test",
+    srcs = ["generic_test.go"] + ["suffix_linux_test.go"],
+    _gazelle_imports = ["example.com/repo/platforms"],
+)

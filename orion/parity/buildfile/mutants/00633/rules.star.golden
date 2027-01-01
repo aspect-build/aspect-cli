@@ -1,0 +1,7 @@
+filegroup(
+    srcs = glob(
+        ["**/*.foo"],  # TODO: x
+    ),
+    name =  # keep
+        "oth\x65r2",
+)  # c7

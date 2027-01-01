@@ -1,0 +1,21 @@
+load(
+    "@aspect_rules_ts//ts:defs.bzl",  # keep
+    "ts_project",
+)
+
+for x in y:
+    pass
+
+# after a one-line for
+
+ts_project(
+    name =  # c21
+        "absolute",  #
+    srcs = ["lib.ts"],  # c34
+    deps = [
+        SOME_LIST,
+        "//:simple_imports_cjs",
+        "//subproject",
+        "//subproject-index",
+    ] + glob(["*.py"]),  # TODO: x
+)

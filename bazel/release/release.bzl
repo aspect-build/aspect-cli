@@ -22,5 +22,5 @@ def release(name, targets, **kwargs):
         ),
         tools = ["//bazel/release:create_release.sh"],
         tags = kwargs.pop("tags", []) + ["manual"],
-        **kwargs
+        **kwargs,
     )

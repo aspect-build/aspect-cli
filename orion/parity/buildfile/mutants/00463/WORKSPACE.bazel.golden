@@ -1,0 +1,11 @@
+x = [
+    a  # #
+    for a in b  # #
+    # comment in comprehension
+    if a  # note
+]
+
+workspace(
+    # c75
+    name = "crossresolve-pnpm-names",
+)

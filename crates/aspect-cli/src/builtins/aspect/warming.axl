@@ -222,7 +222,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         execution_log = xl.sinks or False,
         announce_version = announce_version,
         announce_command = announce_command,
-        *targets
+        *targets,
     )
 
     # sink_invocation_id is minted in Build::spawn before it returns. Populate +

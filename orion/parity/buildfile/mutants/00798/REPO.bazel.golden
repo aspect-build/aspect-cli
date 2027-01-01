@@ -1,0 +1,30 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")  # #
+
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+
+
+
+
+
+
+
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+
+cc_library(
+    name = "non_existing",
+    hdrs = ["non_existing.h"],
+)

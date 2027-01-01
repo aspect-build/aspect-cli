@@ -1,0 +1,28 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project", "ts_project")
+def h(
+    a: list[int],  # a
+    b: tuple[int, ...]
+    # before the paren
+) -> dict[str, int]:  # after the colon
+    pass
+
+# gazelle:js_tsconfig_ignore tsconfig
+
+ts_project(
+    declaration_dir = "types",
+    srcs = [":main.ts"],
+# keep
+    allow_js = True,
+    composite = True,
+        # TODO: x
+    declaration = True,
+    
+    name = "ignore_tsconfig",
+    declaration_map = True,
+    emit_declaration_only = True,
+    incremental = True,
+    out_dir = "dist",
+    resolve_json_module = True,
+    source_map = True,
+    ts_build_info_file = "dist/tsconfig.tsbuildinfo",
+)

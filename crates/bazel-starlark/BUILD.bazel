@@ -1,0 +1,34 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+# bazel-starlark-profile checks the generated profiles against their AXL sources.
+exports_files(["src/profiles_generated.rs"])
+
+rust_library(
+    name = "bazel-starlark",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//visibility:public"],
+    deps = ["//crates/starlark-cst"],
+)
+
+rust_test(
+    name = "bazel-starlark_test",
+    crate = ":bazel-starlark",
+)
+
+rust_test(
+    name = "corpus_test",
+    srcs = ["tests/corpus.rs"],
+    data = ["//orion/parity/buildfile:corpus"],
+    deps = [":bazel-starlark"],
+)
+
+rust_test(
+    name = "axl_round_trip_test",
+    size = "small",
+    srcs = ["tests/axl_round_trip.rs"],
+    data = [
+        "//crates/aspect-cli:axl_files",
+        "//crates/axl-runtime:axl_files",
+    ],
+    deps = [":bazel-starlark"],
+)

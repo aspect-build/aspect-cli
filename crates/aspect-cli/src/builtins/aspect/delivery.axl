@@ -1073,7 +1073,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
             execution_log = phase1_execlog_sinks,
             announce_version = announce_version,
             announce_command = announce_command,
-            *targets
+            *targets,
         )
 
         # Phase-1 sink UUID drives the "✨ Aspect Workflows" link in the BK
@@ -1210,7 +1210,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
         stderr = ctx.std.fs.create(phase2_log_path),
         announce_version = announce_version,
         announce_command = announce_command,
-        *targets
+        *targets,
     )
 
     # Drain BES concurrently with the build (like phases 1 and 3) — waiting

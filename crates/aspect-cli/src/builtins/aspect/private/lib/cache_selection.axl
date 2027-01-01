@@ -75,7 +75,7 @@ def select_tests(ctx: TaskContext, patterns: list[str], rc, directory: str | Non
         stderr = ctx.std.fs.create(error_path),
         announce_version = announce_version,
         announce_command = announce_command,
-        *patterns
+        *patterns,
     ).wait()
 
     # Bazel writes this log itself, so a line that is not a JSON object means

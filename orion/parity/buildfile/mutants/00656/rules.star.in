@@ -1,0 +1,40 @@
+
+
+﻿#gazelle:js disabled
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+v: (int, str) = (1, "a")
+x = a.b.c(d).e[f]
+def h(
+    a: list[int],  # a
+    b: tuple[int, ...]
+    # before the paren
+) -> dict[str, int]:  # after the colon
+    pass
+
+ts_project(
+
+    name = "lib",
+        
+    srcs = glob(["**/*.ts"]),
+)
+
+js_library(
+    name = "unknown-data-types",
+    srcs = glob([
+   "**/*.yaml"]),
+            )
+
+js_library(
+    name = "empty-glob",
+    srcs = glob(
+        ["**/*.does-not-exist"],
+        allow_empty = True,
+    ),
+)
+
+js_library(
+   name = "data",
+    srcs = glob(["data/*.json"]),
+)

@@ -1,0 +1,45 @@
+bazel-starlark is a Rust port of parts of buildtools:
+
+  https://github.com/bazel-contrib/buildtools
+  commit af3aa417e64763c30d32966d2234df4f5c83597c (v10.3.0, Go module
+  github.com/bazel-contrib/buildtools/v10)
+  Copyright Google LLC
+  Licensed under the Apache License, Version 2.0
+
+src/rewrite.rs follows build/rewrite.go, src/labels.rs follows labels/labels.go,
+and the file types and MODULE.bazel layout rules in src/profile.rs and
+src/grouping.rs follow build/lex.go and build/print.go, at this release. The
+builtin profiles (src/profiles_generated.rs, generated from the AXL profiles in
+crates/aspect-cli/src/builtins/aspect/starlark_format/) hold the tables of
+tables/tables.go and the policy of build/ at this release.
+
+src/gosort.rs is a port of the sorting algorithms of Go's sort package
+(sort.go, zsortinterface.go), which carries this notice:
+
+  Copyright 2009 The Go Authors.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+
+     * Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+     * Redistributions in binary form must reproduce the above
+  copyright notice, this list of conditions and the following disclaimer
+  in the documentation and/or other materials provided with the
+  distribution.
+     * Neither the name of Google LLC nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

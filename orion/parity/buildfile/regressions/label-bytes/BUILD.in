@@ -1,0 +1,1 @@
+cc_library(name = "x", deps = ["//a/b\xff:b\xff", "@r//:r"])

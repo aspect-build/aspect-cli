@@ -1,0 +1,40 @@
+load(
+    "@io_bazel_rules_go//go:def.bzl",
+    "go_binary",  # c51
+    "go_library",
+    "go_test",
+)
+
+type Pair[K, V] = dict[
+    K,
+    list[V]  # note
+    #
+] | None
+
+go_test(
+    name = "go_default_xtest",  # note
+    srcs =
+        ["guru_test.go"] + select({
+            "//conditions:default": ["guru_test.go"],
+            ":other": ["guru_test.go"],
+        }),
+    deps =  # #
+        [":go_default_library"],  # c192
+    # note
+)
+
+y: int
+
+z: typing.Mapping[
+    str,
+    typing
+        .Sequence[int]
+] = {}
+
+type R = struct[
+    {
+        "name": str,
+        "data": Sequence[int] | None,
+    },
+    ...
+]

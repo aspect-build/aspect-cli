@@ -1,0 +1,3 @@
+include(
+    """//bazel:dir/deps.MODULE.bazel""",
+)

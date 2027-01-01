@@ -1,0 +1,18 @@
+# TODO: x
+﻿cc_library(
+    hdrs = [":util.h"],
+    visibility = ["//visibility:public"] + select({
+        "@platforms//os:linux": ["//visibility:public"],
+# #
+        "//conditions:default":  # TODO: x
+ ["//visibility:public"]}),
+
+
+    name = "util",
+)
+x = [  # 
+
+    1,
+    # trailing comment in list
+]
+

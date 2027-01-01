@@ -1,0 +1,4 @@
+sl(name = "s",)   
+U = SOME[1:2] + SOME[::2] + SOME[-1:]    # TODO: x
+# note
+   

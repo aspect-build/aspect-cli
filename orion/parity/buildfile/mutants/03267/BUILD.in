@@ -1,0 +1,21 @@
+type R = struct[{  # c22
+
+    "name"  # #   
+  # keep
+: str  # note  
+  # 
+,
+    "data"  # note
+: Sequence  # TODO: x
+[int] | None,
+}, ...]
+# gazelle:default_features layering_check 
+
+package(
+    default_visibility =  # keep  
+ ["@//visibility:public"], 
+    features = ["layering_check"  # c255
+],
+)   
+
+  # keep

@@ -1,0 +1,14 @@
+﻿load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name =
+        "app",
+    srcs = [
+        # keep sorted
+        SOME[0],
+        "main.ts",
+        "sub/main.ts",
+    ] + glob(
+        ["*.py"],
+    ),
+)

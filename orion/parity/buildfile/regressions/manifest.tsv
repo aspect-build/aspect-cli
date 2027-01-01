@@ -1,0 +1,8 @@
+# case	seed	kinds	af3aa417e647
+# See orion/parity/buildfile/sets.py for the format.
+label-bytes/BUILD	-	non-utf8-label	golden
+load-bytes-sort/BUILD	-	non-utf8-load-sort	golden
+load-lowercase/BUILD	-	load-sort-lowercase	unchanged
+load-symbol-bytes/BUILD	-	non-utf8-load-symbol	golden
+string-bytes-quote/x.bzl	-	non-utf8-quote	golden
+string-bytes-sort/BUILD	-	non-utf8-sort-dedupe	golden

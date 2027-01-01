@@ -1,0 +1,15 @@
+"Define linter aspects"
+x = -1 + +2 - ~3
+
+
+
+shellcheck = lint_shellcheck_aspect(
+    binary = Label("//tools/lint:shellcheck"),
+        
+    config = Label("//:.shellcheckrc"
+    )
+,
+)
+load(
+    "@aspect_rules_lint//lint:shellcheck.bzl"
+, "lint_shellcheck_aspect")

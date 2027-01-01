@@ -1,0 +1,27 @@
+[package]
+name = "bazel-starlark-profile"
+version.workspace = true
+categories.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow = "1.0.98"
+axl-types = { path = "../axl-types" }
+bazel-starlark = { path = "../bazel-starlark" }
+include_dir = { version = "0.7", features = ["glob"] }
+starlark = "0.14.2"
+
+[dev-dependencies]
+starlark-cst = { path = "../starlark-cst" }
+tempfile = "3"

@@ -1,0 +1,22 @@
+L = [r"b", "a"
+    ] + [  # tail
+    "d",
+# note
+    r"c", # #
+]
+load(# c59
+    "@gazelle//:def.bzl", "gazelle_binary")
+
+# A separate generation test for each test case
+[
+    gazelle_generation_test(
+        
+        gazelle_binary = ":gazelle_js_test_binary",
+    
+        dir = test_workspace.replace("/WORKSPACE", ""),
+        name = "%s_test" % test_workspace.replace("/WORKSP\x41CE", ""),
+    )
+    for test_workspace in glob(["*/WORKSPACE"])
+    # c19
+]
+load("@com_github_aspect_build_aspect_gazelle_common//:gazelle.bzl", 'gazelle_generation_\164est')

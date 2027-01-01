@@ -681,7 +681,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 ctx,
                 pre_snap if pre_snap else "HEAD",
                 "--",
-                *affected
+                *affected,
             )
         else:
             upload_diff = formatter_diff
