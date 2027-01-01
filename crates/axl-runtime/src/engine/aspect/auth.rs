@@ -865,11 +865,17 @@ fn auth_client() -> reqwest::Client {
 /// Each has a working fallback, so a slow answer is worth less than a prompt one:
 /// without a bound, a black-holed host does not fail fast; it stalls on the OS
 /// connect timeout, which is minutes on macOS. A refresh gives discovery at
-/// most what its grant leaves spare ([`REFRESH_DEADLINE`]). Once the credential
+/// most what its grant leaves spare ([`REFRESH_DEADLINE`]), and less when it
+/// does not wait on the answer ([`DiscoveryFor`]). Once the credential
 /// remembers what discovery found, a refresh asks discovery only when a grant
 /// lands in another tenant or the remembered token endpoint is gone
 /// ([`refresh_route`]).
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The most a discovery whose answer the grant does not wait on may take
+/// ([`DiscoveryFor::Remembering`]): a stalled one then leaves a tenant switch
+/// most of the time the grant leaves spare.
+const SPARE_DISCOVERY_TIMEOUT: Duration = test_scaled(Duration::from_secs(1));
 
 /// How long one request of a token refresh (the grant, or a tenant switch) may
 /// take. A refresh runs under the credential's renewal lock ([`renew_stored`]),
@@ -938,7 +944,8 @@ const fn test_scaled(production: Duration) -> Duration {
 /// the write itself time to finish before Bazel's limit, which a killed helper
 /// would not. A store lock held that long belongs to a writer that is stuck (a
 /// Keychain dialog no one answers) or to a CLI that holds it over a whole
-/// refresh, which the grace does not outwait anyway.
+/// refresh, which the grace does not outwait anyway. An organization switch
+/// waits as long to store the login it minted ([`select_tenant_filed`]).
 const STORE_WRITE_GRACE: Duration = test_scaled(Duration::from_secs(1));
 
 /// How long the API-token exchange may take ([`exchange_api_token`]). CI's API
@@ -3182,26 +3189,27 @@ struct OidcEndpoints {
     /// ([`CredentialsEntry::issuer_token_endpoint`]).
     discovered: bool,
     /// Why discovery got no answer, when it timed out, could not connect
-    /// ([`never_connected`]), or was answered with a server error or too many
-    /// requests (429): the fallback then stands in for a document the issuer
-    /// may well serve, which a refresh does not send its grant to
-    /// ([`refresh_access_token`]). `None` when the issuer answered otherwise,
-    /// whatever it answered.
+    /// ([`never_connected`]), was cut off before its answer ended, or was
+    /// answered with a server error or too many requests (429): the fallback
+    /// then stands in for a document the issuer may well serve, which a refresh
+    /// does not send its grant to ([`refresh_access_token`]). `None` when the
+    /// issuer answered otherwise, whatever it answered.
     unanswered: Option<String>,
 }
 
 /// Resolve an issuer's authorize + token endpoints, preferring OIDC discovery
-/// (`{issuer}/.well-known/openid-configuration`) so a self-hosted provider works
-/// without assuming a URL layout, falling back to the conventional
+/// (`{issuer}/.well-known/openid-configuration`) so a self-hosted provider
+/// works without assuming a URL layout, falling back to the conventional
 /// `{issuer}/oauth/{authorize,token}` when no usable discovery document is
 /// served or the request fails, which [`OidcEndpoints::discovered`] tells
 /// apart, and [`OidcEndpoints::unanswered`] tells a request that timed out,
-/// could not connect, or met a failing or busy issuer from an answer without
-/// a document. The discovery response's headers also identify the provider
-/// ([`IssuerKind::from_response_headers`]) whatever its status or body says; a
-/// request that gets no response at all leaves it [`IssuerKind::Oidc`]. Sent
-/// with `client` within `timeout`: [`DISCOVERY_TIMEOUT`], or less for a refresh
-/// that needs the rest of its time for its grant ([`refresh_route`]).
+/// could not connect, was cut off, or met a failing or busy issuer from an
+/// answer without a document. The discovery response's headers also identify
+/// the provider ([`IssuerKind::from_response_headers`]) whatever its status or
+/// body says; a request that gets no response at all leaves it
+/// [`IssuerKind::Oidc`]. Sent with `client` within `timeout`:
+/// [`DISCOVERY_TIMEOUT`], or less for a refresh that needs the rest of its time
+/// for its grant ([`refresh_route`]).
 async fn resolve_oidc_endpoints(
     client: &reqwest::Client,
     issuer: &str,
@@ -3213,8 +3221,13 @@ async fn resolve_oidc_endpoints(
         authorization_endpoint: String,
         token_endpoint: String,
     }
+    // A request that got no answer: it timed out, never connected, or was cut
+    // off before it was answered. Not one that failed for good: a TLS
+    // handshake that failed, a URL that cannot be requested, or a redirect
+    // loop.
     let unanswered = |e: &reqwest::Error| {
-        (e.is_timeout() || never_connected(e)).then(|| transport_error_reason(e))
+        let for_good = e.is_builder() || e.is_redirect() || is_tls_failure(e);
+        (!for_good).then(|| transport_error_reason(e))
     };
     let resp = match client
         .get(format!("{issuer}/.well-known/openid-configuration"))
@@ -3236,13 +3249,19 @@ async fn resolve_oidc_endpoints(
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS)
         .then(|| format!("HTTP {status}"));
     if status.is_success() {
-        match resp.json::<Discovery>().await {
+        // The body is read whole before it is parsed: reqwest reports a body
+        // cut off and one that is no document alike.
+        match resp
+            .bytes()
+            .await
+            .map(|body| serde_json::from_slice::<Discovery>(&body))
+        {
             // The discovery doc is server-controlled and drives where the
             // authorization code + PKCE verifier are sent, so require https on
             // both endpoints: never POST the code over http or to a downgraded
             // endpoint. A non-https endpoint falls back to the conventional
             // https-derived one rather than trusting it.
-            Ok(d)
+            Ok(Ok(d))
                 if is_https_or_test_loopback(&d.authorization_endpoint)
                     && is_https_or_test_loopback(&d.token_endpoint) =>
             {
@@ -3255,7 +3274,7 @@ async fn resolve_oidc_endpoints(
                 };
             }
             Ok(_) => {}
-            Err(e) => cut_off = unanswered(&e),
+            Err(e) => cut_off = Some(transport_error_reason(&e)),
         }
     }
     OidcEndpoints {
@@ -3813,14 +3832,7 @@ async fn refresh_access_token(
     time_for_grant(deadline).map_err(out_of_time)?;
     let client = auth_client();
     let spare = time_for_grant(deadline).map_err(out_of_time)?;
-    let mut route = refresh_route(
-        &client,
-        entry,
-        auth_domain,
-        recorded,
-        spare.min(DISCOVERY_TIMEOUT),
-    )
-    .await;
+    let mut route = refresh_route(&client, entry, auth_domain, recorded, spare, false).await;
     if let Some(why) = route.unanswered.take() {
         return Err(out_of_time(format!(
             "token refresh not sent: OIDC discovery got no usable answer ({why}), so the \
@@ -3920,19 +3932,20 @@ impl RefreshRoute {
         }
     }
 
-    /// Discovery at `auth_domain` within what a grant after it leaves spare of
-    /// `deadline`, for a route that skipped it: the issuer's kind is upgraded
-    /// with what the response says ([`IssuerKind::or`]). An error, saying why,
-    /// when there is no time for it and a grant after it ([`time_for_grant`]).
+    /// Discovery at `auth_domain` for `purpose`, within its share of what a
+    /// grant after it leaves spare of `deadline`, for a route that skipped it:
+    /// the issuer's kind is upgraded with what the response says
+    /// ([`IssuerKind::or`]). An error, saying why, when there is no time for it
+    /// and a grant after it ([`time_for_grant`]).
     async fn ask_discovery(
         &mut self,
         client: &reqwest::Client,
         auth_domain: &str,
         deadline: Instant,
+        purpose: DiscoveryFor,
     ) -> Result<OidcEndpoints, String> {
         let spare = time_for_grant(deadline)?;
-        let endpoints =
-            resolve_oidc_endpoints(client, auth_domain, spare.min(DISCOVERY_TIMEOUT)).await;
+        let endpoints = resolve_oidc_endpoints(client, auth_domain, purpose.timeout(spare)).await;
         self.discovery_answered |= endpoints.unanswered.is_none();
         self.issuer_kind = self.issuer_kind.or(endpoints.issuer_kind);
         Ok(endpoints)
@@ -3952,7 +3965,12 @@ impl RefreshRoute {
         deadline: Instant,
     ) -> Result<(), RefreshFailure> {
         let endpoints = self
-            .ask_discovery(client, auth_domain, deadline)
+            .ask_discovery(
+                client,
+                auth_domain,
+                deadline,
+                DiscoveryFor::KindBeforeSwitch,
+            )
             .await
             .map_err(out_of_time)?;
         match endpoints.unanswered {
@@ -3977,7 +3995,9 @@ impl RefreshRoute {
         auth_domain: &str,
         deadline: Instant,
     ) -> Result<bool, String> {
-        let endpoints = self.ask_discovery(client, auth_domain, deadline).await?;
+        let endpoints = self
+            .ask_discovery(client, auth_domain, deadline, DiscoveryFor::Endpoint)
+            .await?;
         if let Some(why) = endpoints.unanswered {
             return Err(format!(
                 "the remembered token endpoint {} is gone, and OIDC discovery got no usable \
@@ -4006,8 +4026,12 @@ impl RefreshRoute {
 /// ([`CredentialsEntry::recorded_token_endpoint`]), else the one the
 /// credential remembers from discovery
 /// ([`CredentialsEntry::issuer_token_endpoint`]), else what discovery at
-/// `auth_domain` finds now within `timeout` ([`resolve_oidc_endpoints`]), which
-/// may be the conventional fallback.
+/// `auth_domain` finds now ([`resolve_oidc_endpoints`]), which may be the
+/// conventional fallback. Discovery gets `spare`, what the grant leaves, when
+/// the grant needs its answer, and a share of it when the grant has an
+/// endpoint without it ([`DiscoveryFor`]): a recorded one, the conventional
+/// one at an issuer with the tenant API, or, when `fallback_ok`, the
+/// conventional one whatever the issuer ([`select_tenant`]).
 ///
 /// Discovery is skipped when both are known already: the endpoint, and the
 /// kind, which is known once it is the tenant API ([`IssuerKind::or`] keeps
@@ -4022,7 +4046,8 @@ async fn refresh_route(
     entry: &CredentialsEntry,
     auth_domain: &str,
     recorded: Option<&str>,
-    timeout: Duration,
+    spare: Duration,
+    fallback_ok: bool,
 ) -> RefreshRoute {
     let remembered = entry
         .issuer_token_endpoint
@@ -4040,19 +4065,52 @@ async fn refresh_route(
             unanswered: None,
         };
     }
-    let endpoints = resolve_oidc_endpoints(client, auth_domain, timeout).await;
     // An issuer with the tenant API serves its token endpoint at the
     // conventional path, so the fallback is no guess there.
-    let fallback_known = kind == IssuerKind::TenantApi;
+    let needs_answer = |kind| recorded.is_none() && kind != IssuerKind::TenantApi && !fallback_ok;
+    let purpose = if needs_answer(kind) {
+        DiscoveryFor::Endpoint
+    } else {
+        DiscoveryFor::Remembering
+    };
+    let endpoints = resolve_oidc_endpoints(client, auth_domain, purpose.timeout(spare)).await;
+    let issuer_kind = kind.or(endpoints.issuer_kind);
     RefreshRoute {
         discovered_token_endpoint: endpoints.discovered.then(|| endpoints.token.clone()),
         token_url: recorded.map_or(endpoints.token, str::to_owned),
-        issuer_kind: kind.or(endpoints.issuer_kind),
+        issuer_kind,
         discovery_answered: endpoints.unanswered.is_none(),
         remembered: false,
-        unanswered: endpoints
-            .unanswered
-            .filter(|_| recorded.is_none() && !fallback_known),
+        unanswered: endpoints.unanswered.filter(|_| needs_answer(issuer_kind)),
+    }
+}
+
+/// What a refresh asks discovery for, which sets the share it may take of
+/// what a grant after it leaves spare ([`DiscoveryFor::timeout`]).
+#[derive(Clone, Copy)]
+enum DiscoveryFor {
+    /// The grant's token endpoint, which nothing else names: all of it, up to
+    /// [`DISCOVERY_TIMEOUT`].
+    Endpoint,
+    /// The issuer's kind, which decides whether a tenant switch follows: half
+    /// of it, up to [`DISCOVERY_TIMEOUT`], so the switch keeps the rest.
+    KindBeforeSwitch,
+    /// What the grant does not wait on: an endpoint to remember when it has
+    /// one without discovery, or the issuer's kind ahead of any need. Half of
+    /// it, up to [`SPARE_DISCOVERY_TIMEOUT`], so a tenant switch after the
+    /// grant (a restore), or a login's before it, keeps the rest.
+    Remembering,
+}
+
+impl DiscoveryFor {
+    /// How long discovery for this may take when a grant after it leaves
+    /// `spare`.
+    fn timeout(self, spare: Duration) -> Duration {
+        match self {
+            DiscoveryFor::Endpoint => spare.min(DISCOVERY_TIMEOUT),
+            DiscoveryFor::KindBeforeSwitch => (spare / 2).min(DISCOVERY_TIMEOUT),
+            DiscoveryFor::Remembering => (spare / 2).min(SPARE_DISCOVERY_TIMEOUT),
+        }
     }
 }
 
@@ -4511,7 +4569,9 @@ async fn set_default_tenant_by(
 /// whole [`REFRESH_TIMEOUT`] before it, and discovery and the tenant switch
 /// share what is left. Unlike a refresh's, a discovery that gets no answer
 /// falls back to the conventional token endpoint ([`resolve_oidc_endpoints`]):
-/// a user at a login waits on this, who can log in again.
+/// a user at a login waits on this, who can log in again. So the grant waits
+/// on no discovery answer, which gets only a share of what is left
+/// ([`DiscoveryFor::Remembering`]), and the switch the rest.
 async fn select_tenant(
     entry: &CredentialsEntry,
     tenant_id: &str,
@@ -4527,14 +4587,7 @@ async fn select_tenant(
         .map_err(|why| anyhow::anyhow!("the stored session cannot be refreshed: {why}"))?;
     let client = auth_client();
     let spare = time_for_grant(deadline).map_err(anyhow::Error::msg)?;
-    let route = refresh_route(
-        &client,
-        entry,
-        auth_domain,
-        recorded,
-        spare.min(DISCOVERY_TIMEOUT),
-    )
-    .await;
+    let route = refresh_route(&client, entry, auth_domain, recorded, spare, true).await;
     set_default_tenant_by(
         &client,
         auth_domain,
@@ -4567,12 +4620,14 @@ async fn select_tenant(
 /// The credential it mints is stored before the lock is let go, so a renewal
 /// that takes the lock next finds it current and sends nothing; the login
 /// that asked may store it again. The lock is held at most
-/// [`REFRESH_DEADLINE`] after it is taken, which bounds [`select_tenant`] and
-/// the wait for the store's lock after it, and then for the store's write. A
-/// renewal waits for the lock as long from when it asked, so one that was
-/// already waiting may give up first, as a renewal still under way
-/// ([`RefreshFailure::OutOfTime`]); its next try finds the login stored here. A
-/// store whose lock is held past the deadline is left for the login to write.
+/// [`REFRESH_DEADLINE`] plus [`STORE_WRITE_GRACE`] after it is taken, and then
+/// for the store's write: the deadline bounds [`select_tenant`], and the wait
+/// for the store's lock after it gets the grace too, since the user is waiting
+/// on this login and a write given up on leaves it unstored. A renewal waits
+/// for the renewal lock [`REFRESH_DEADLINE`] from when it asked, so one that
+/// was already waiting may give up first, as a renewal still under way
+/// ([`RefreshFailure::OutOfTime`]); its next try finds the login stored here.
+/// A store whose lock is held past the grace is left for the login to write.
 fn select_tenant_filed(
     store: &CredentialStore,
     profile: &str,
@@ -4590,7 +4645,7 @@ fn select_tenant_filed(
     };
     let deadline = Instant::now() + REFRESH_DEADLINE;
     let selected = block_on(select_tenant(entry, tenant_id, owner, deadline))?;
-    match lock_store_by(store, deadline) {
+    match lock_store_by(store, deadline + STORE_WRITE_GRACE) {
         Some(_lock) => {
             if let Err(e) = store_credential_in(store, profile, deployment, selected.clone()) {
                 crate::trace!("could not store the login for organization {tenant_id}: {e:#}");
@@ -9964,9 +10019,10 @@ mod tests {
     /// What a [`TenantIssuer`] has done, with when each grant it honored reached
     /// it and how many tenant switches reached it; how long it takes to answer
     /// discovery (404) and a grant; how many of the next tenant switches it
-    /// accepts and never answers, which then change nothing; and the statuses
-    /// it answers discovery, a switch and a grant with instead of 404, setting
-    /// the default or minting, when they are set.
+    /// accepts and never answers, which then change nothing; the statuses it
+    /// answers discovery, a switch and a grant with instead of 404, setting the
+    /// default or minting, when they are set; and what it writes of a
+    /// discovery answer before it closes the connection, when that is set.
     struct TenantIssuerState {
         default_tenant: String,
         valid: String,
@@ -9980,6 +10036,7 @@ mod tests {
         switch_status: Option<u16>,
         grant_status: Option<u16>,
         discovery_status: Option<u16>,
+        discovery_cut: Option<&'static [u8]>,
     }
 
     impl TenantIssuer {
@@ -10001,6 +10058,7 @@ mod tests {
                 switch_status: None,
                 grant_status: None,
                 discovery_status: None,
+                discovery_cut: None,
             }));
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let server = std::thread::spawn({
@@ -10046,6 +10104,13 @@ mod tests {
                 "/.well-known/openid-configuration" => stalled(Instant::now() + discovery_delay),
                 "/oauth/token" => stalled(Instant::now() + grant_delay),
                 _ => {}
+            }
+            if request.path == "/.well-known/openid-configuration" {
+                let cut = state.lock().unwrap().discovery_cut;
+                if let Some(written) = cut {
+                    let _ = stream.write_all(written);
+                    return;
+                }
             }
             let answer = {
                 let mut state = state.lock().unwrap();
@@ -10583,8 +10648,10 @@ mod tests {
 
     /// A discovery that does not answer is given up on in time for the grant to
     /// have its whole [`REFRESH_TIMEOUT`] before the deadline, at the deadline
-    /// less that timeout. Here it only reads the issuer's kind, for a credential
-    /// that records its token endpoint, so the grant goes there and succeeds.
+    /// less that timeout at the latest. Here it only reads the issuer's kind,
+    /// for a credential that records its token endpoint, so it gets a share of
+    /// that ([`DiscoveryFor::Remembering`]), and the grant goes there and
+    /// succeeds.
     /// The deadline leaves discovery a fraction of [`DISCOVERY_TIMEOUT`], so a
     /// discovery held for that whole timeout would send the grant after the
     /// deadline.
@@ -12726,8 +12793,8 @@ mod tests {
         assert!(token_endpoint_owner(&entry, "acme").unwrap().is_none());
     }
 
-    /// A loopback URL whose connections are refused: port 1 is privileged, so
-    /// no test can listen on it.
+    /// A loopback URL whose connections are refused: nothing normally listens
+    /// on port 1, and no test binds a fixed port, so none can take it.
     const CLOSED_URL: &str = "http://127.0.0.1:1";
 
     /// A credential that knows no token endpoint, recorded or remembered, and
@@ -13160,6 +13227,129 @@ mod tests {
         assert_eq!(issuer.state().grants, 1);
     }
 
+    /// A refresh at an issuer with the tenant API that knows no token endpoint
+    /// and whose discovery stalls gives discovery only a share of its time: the
+    /// conventional endpoint stands in, so discovery would only find one to
+    /// remember. A grant that lands in another tenant then still has time to
+    /// set the default back and mint again.
+    #[test]
+    fn a_stalled_discovery_at_the_tenant_api_leaves_a_restore_its_time() {
+        let issuer = TenantIssuer::start("t2");
+        issuer.state().discovery_delay = Duration::from_secs(3600);
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+
+        let (refreshed, _) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline(), &discard_rotated),
+        );
+
+        assert_eq!(refreshed.unwrap().tenant_id, "t1");
+        let state = issuer.state();
+        assert_eq!((state.switches, state.grants), (1, 2));
+    }
+
+    /// A discovery the issuer cuts off, before it answers or in the middle of
+    /// its document, got no usable answer: a credential that knows no token
+    /// endpoint sends no grant to the conventional one.
+    #[test]
+    fn a_discovery_cut_off_sends_no_grant() {
+        let cuts: [(&str, &'static [u8]); 2] = [
+            ("before it answers", b""),
+            (
+                "in its document",
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"token_endpoint\"",
+            ),
+        ];
+        for (when, written) in cuts {
+            let issuer = TenantIssuer::start("t1");
+            issuer.state().discovery_cut = Some(written);
+            let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+
+            let failure = current_thread_runtime().block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ));
+
+            let Err(RefreshFailure::OutOfTime(why)) = &failure else {
+                panic!("{when}: expected to run out of time, got {failure:?}");
+            };
+            assert!(
+                why.starts_with("token refresh not sent: OIDC discovery got no usable answer"),
+                "{when}: {why}"
+            );
+            assert_eq!(issuer.state().grants, 0, "{when}");
+        }
+    }
+
+    /// A discovery answered with a server error that carries the tenant API's
+    /// trace header shows the issuer has the tenant API, which serves the
+    /// conventional token endpoint, so the grant goes there.
+    #[test]
+    fn a_discovery_server_error_from_the_tenant_api_falls_back() {
+        let issuer = MockIssuer::start_tenant_api(2, |request| match request.path.as_str() {
+            "/.well-known/openid-configuration" => (503, String::new()),
+            "/oauth/token" => (200, token_body_for("t1")),
+            other => panic!("unexpected request to {other}"),
+        });
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+
+        let refreshed = current_thread_runtime()
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
+            .unwrap();
+
+        assert_eq!(refreshed.issuer_kind, IssuerKind::TenantApi);
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", "/oauth/token"]
+        );
+    }
+
+    /// An organization switch that ends near its deadline still stores its login
+    /// when another writer holds the store's lock a little past it: it waits
+    /// [`STORE_WRITE_GRACE`] longer for the lock, still holding the renewal
+    /// lock.
+    #[test]
+    fn an_organization_switch_waits_a_grace_for_the_store_to_file_its_login() {
+        let issuer = TenantIssuer::start("t1");
+        let dir = tempfile::tempdir().unwrap();
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        let store = file_store(&dir, &[("acme", entry.clone())]);
+        let anchor = store.lock_anchor().unwrap();
+        let (held, release) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _lock = crate::user_config::lock(&anchor).unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(REFRESH_DEADLINE + STORE_WRITE_GRACE / 2);
+        });
+        release.recv().unwrap();
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+
+        let selected = select_tenant_filed(
+            &store,
+            "default",
+            "acme",
+            &entry,
+            "t2",
+            None,
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        holder.join().unwrap();
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.access_token, selected.access_token);
+        assert_eq!(kept.tenant_id, "t2");
+    }
+
     /// A grant that lands in another tenant, sent to the endpoint the credential
     /// records after discovery got no answer, is not taken for an organization
     /// change at an issuer whose kind is not known: discovery is asked again
@@ -13409,7 +13599,9 @@ mod tests {
     /// An organization switch lets go of the credential's renewal lock within
     /// [`REFRESH_DEADLINE`] of taking it, whether its discovery or its tenant
     /// switch stalls, so a credential helper that asks for the lock after it
-    /// can still answer.
+    /// can still answer. A stalled discovery still leaves the switch and its
+    /// grant their time, since the conventional token endpoint stands in for
+    /// it, so the login goes through.
     #[test]
     fn an_organization_switch_holds_the_renewal_lock_no_longer_than_its_deadline() {
         for stalled in ["discovery", "tenant switch"] {
@@ -13428,7 +13620,7 @@ mod tests {
             let _runtime = runtime.enter();
 
             let started = Instant::now();
-            let error = select_tenant_filed(
+            let selected = select_tenant_filed(
                 &store,
                 "default",
                 "acme",
@@ -13436,18 +13628,21 @@ mod tests {
                 "t2",
                 None,
                 Duration::ZERO,
-            )
-            .unwrap_err();
+            );
             let elapsed = started.elapsed();
 
             assert!(
                 elapsed < REFRESH_DEADLINE,
-                "{stalled}: took {elapsed:?}: {error:#}"
+                "{stalled}: took {elapsed:?}: {selected:?}"
             );
             let state = issuer.state();
-            assert_eq!(state.grants, 0, "{stalled}");
-            if stalled == "tenant switch" {
+            if stalled == "discovery" {
+                assert_eq!(selected.unwrap().tenant_id, "t2");
+                assert_eq!((state.switches, state.grants), (1, 1));
+            } else {
+                assert!(selected.is_err());
                 assert_eq!((state.switches, state.stall_switches), (1, 0));
+                assert_eq!(state.grants, 0);
             }
         }
     }
